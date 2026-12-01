@@ -18,7 +18,7 @@ import { z } from "zod";
 import { SKILLS, SKILL_KEYS, skillLabel, type SkillKey } from "../db/constants";
 import { AssessmentItemModel } from "../db/models";
 import { flawedCopy, offlineVerdict, OFFLINE_POOL, type PoolItem } from "./offline";
-import { addUsage, AiError, aiModel, checkStop, claudeClient, FALLBACK, OFFLINE_MODEL, similarity, type Usage } from "./provider";
+import { addUsage, AiError, aiModel, checkStop, claudeClient, fallbackFor, OFFLINE_MODEL, similarity, type Usage } from "./provider";
 
 export const PROMPT_VERSION = "item-agent-v1";
 const MAX_TURNS = 16;
@@ -289,7 +289,10 @@ async function authorLoop(client: ClaudeClient, firstMessage: string, request: I
     const response = await client.beta.messages.create({
       model: aiModel(),
       max_tokens: 16000,
-      ...FALLBACK,
+      ...fallbackFor(aiModel()),
+      // The system prompt is cached, and so is the growing conversation (top-level
+      // automatic caching), so each turn re-reads the earlier turns at the cache rate.
+      cache_control: { type: "ephemeral" },
       system: [{ type: "text", text: AUTHOR_SYSTEM, cache_control: { type: "ephemeral" } }],
       tools: TOOLS,
       tool_choice: { type: "auto" },
@@ -362,10 +365,11 @@ async function authorLoop(client: ClaudeClient, firstMessage: string, request: I
 
 async function validate(client: ClaudeClient, drafts: Draft[], request: ItemRequest, log: Log, usage: Usage): Promise<Verdict[]> {
   await log("validator", `Independently reviewing ${drafts.length} question${drafts.length === 1 ? "" : "s"} (the reviewer doesn't see how they were written).`);
+  const model = process.env.AI_VALIDATOR_MODEL || aiModel();
   const response = await client.beta.messages.parse({
-    model: process.env.AI_VALIDATOR_MODEL || aiModel(),
+    model,
     max_tokens: 16000,
-    ...FALLBACK,
+    ...fallbackFor(model),
     system: VALIDATOR_SYSTEM,
     messages: [{ role: "user", content: itemsForReview(drafts, request) }],
     output_config: { format: betaZodOutputFormat(VerdictsSchema), effort: "high" },

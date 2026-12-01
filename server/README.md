@@ -120,7 +120,15 @@ Changes (POST/PUT/PATCH/DELETE) need the `X-Requested-With: dsw` header.
 `AI_OFFLINE_DEMO=on` or in sample mode without a key, otherwise **off** (the
 buttons explain that AI isn't set up). Requests use the server-side refusal
 fallback (`fallbacks: "default"`), so a declined request is retried on the
-fallback model rather than failing.
+fallback model rather than failing. It is sent only to models that support it,
+so an `AI_MODEL` without it (such as a Haiku model) still works. The author
+agent caches its system prompt and its growing conversation, so each turn
+re-reads earlier turns at the cache rate. Claude API errors are written to the
+server log; teachers see a plain-words message.
+
+`pnpm test:ai` checks the Claude code paths (tool loop, validator, revision,
+refusals, cut-off answers, fallbacks, marking and feedback) against a scripted
+stand-in for the Claude client, so it needs MongoDB but no API key.
 
 **Question generator** (`ai/item-agent.ts`, run as a background `AiJob` whose
 steps the UI shows live):

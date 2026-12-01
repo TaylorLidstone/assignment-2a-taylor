@@ -150,3 +150,4 @@ deploy/     Production: app Dockerfile, Docker Compose with Caddy (HTTPS), backu
 | `pnpm fabric:up` / `fabric:down` / `fabric:status` / `fabric:clean` | Hyperledger Fabric network |
 | `pnpm ledger:sync` | Write pending skill coins to the ledger now (the app also does this automatically) |
 | `pnpm ledger:verify` | Audit the ledger against the database (read-only) |
+| `pnpm test:ai` | Test the AI agents' Claude code paths with a scripted stand-in (needs MongoDB, no API key) |

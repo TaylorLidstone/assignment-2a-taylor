@@ -8,7 +8,7 @@
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { offlineFeedback, offlineMarks } from "./offline";
-import { AiError, aiModel, checkStop, claudeClient, FALLBACK } from "./provider";
+import { AiError, aiModel, checkStop, claudeClient, fallbackFor } from "./provider";
 import type { ClaudeClient } from "./item-agent";
 
 export type MarkInput = { itemId: string; skill: string; prompt: string; modelAnswer: string; rubric: string; maxPoints: number; answer: string };
@@ -49,7 +49,7 @@ export async function suggestMarks(questions: MarkInput[], mode: "claude" | "off
   const response = await (client ?? claudeClient()).beta.messages.parse({
     model: aiModel(),
     max_tokens: 16000,
-    ...FALLBACK,
+    ...fallbackFor(aiModel()),
     system: MARKING_SYSTEM,
     messages: [{ role: "user", content }],
     output_config: { format: betaZodOutputFormat(MarksSchema), effort: "medium" },
@@ -83,8 +83,8 @@ export async function draftFeedback(input: FeedbackInput, mode: "claude" | "offl
   ].join("\n");
   const response = await (client ?? claudeClient()).beta.messages.parse({
     model: aiModel(),
-    max_tokens: 4000,
-    ...FALLBACK,
+    max_tokens: 16000,
+    ...fallbackFor(aiModel()),
     system: FEEDBACK_SYSTEM,
     messages: [{ role: "user", content }],
     output_config: { format: betaZodOutputFormat(z.object({ feedback: z.string() })), effort: "low" },

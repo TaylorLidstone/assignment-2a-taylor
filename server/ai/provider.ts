@@ -41,16 +41,28 @@ export function claudeClient(): Anthropic {
 }
 
 /**
- * Sent on every Claude request: if the model declines for policy reasons, the
+ * Server-side refusal fallback: if the model declines for policy reasons, the
  * API retries on its default fallback model inside the same call.
  */
 export const FALLBACK = { betas: ["server-side-fallback-2026-07-01"] as Anthropic.Beta.AnthropicBeta[], fallbacks: "default" as const };
+
+// Models that accept `fallbacks: "default"`. Others (e.g. Haiku) reject the
+// parameter, so a different AI_MODEL still works, just without the fallback.
+const FALLBACK_MODELS = ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"];
+
+/** The fallback settings to send with a request to `model`. */
+export function fallbackFor(model: string): typeof FALLBACK | Record<string, never> {
+  return FALLBACK_MODELS.includes(model) ? FALLBACK : {};
+}
 
 /** Errors the teacher sees, in plain words. */
 export class AiError extends Error {}
 
 export function describeAiError(error: unknown): string {
   if (error instanceof AiError) return error.message;
+  // The details stay in the server log for whoever runs the server; the teacher gets plain words.
+  if (error instanceof Anthropic.APIError) console.warn(`[ai] Claude API error ${error.status ?? ""}: ${error.message}`);
+  else if (error instanceof Error) console.warn(`[ai] ${error.message}`);
   if (error instanceof Anthropic.AuthenticationError) return "The AI key was rejected. Check ANTHROPIC_API_KEY on the server.";
   if (error instanceof Anthropic.RateLimitError) return "The AI service is busy (rate limit). Try again in a minute.";
   if (error instanceof Anthropic.APIConnectionError) return "Couldn't reach the AI service. Check the server's internet connection.";
