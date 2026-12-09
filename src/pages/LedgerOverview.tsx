@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Page } from '../types';
 import DataSourceBadge from '../components/DataSourceBadge';
 import { useApiData } from '../lib/api';
@@ -7,7 +7,7 @@ interface Props { setPage: (p: Page) => void; }
 
 // Live view of the Hyperledger Fabric ledger: who runs it, a wallet read from
 // it, assessment evidence checked against MongoDB, and the chain of blocks.
-// Data: GET /api/demo/ledger?wallet=DSW-... (see server/api/ledger-demo.ts).
+// Data: GET /api/ledger/overview?wallet=DSW-... (see server/api/ledger.ts). Administrators only.
 
 interface LedgerEvent {
   eventId: string;
@@ -84,9 +84,14 @@ function Section({ n, title, children }: { n: number; title: string; children: R
   );
 }
 
-export default function LedgerDemo(_props: Props) {
+/**
+ * `source` lets Kanavoogle's Blockchain page reuse this screen for any school
+ * (e.g. "/platform/ledger?school=<id>"); schools use their own /ledger/overview.
+ */
+export default function LedgerOverview({ source = '/ledger/overview', toolbar }: Props & { source?: string; toolbar?: ReactNode }) {
   const [wallet, setWallet] = useState<string | null>(null);
-  const demo = useApiData<LedgerDemoData | null>(`/demo/ledger${wallet ? `?wallet=${encodeURIComponent(wallet)}` : ''}`, null);
+  useEffect(() => setWallet(null), [source]);
+  const demo = useApiData<LedgerDemoData | null>(`${source}${wallet ? `${source.includes('?') ? '&' : '?'}wallet=${encodeURIComponent(wallet)}` : ''}`, null);
   const data = demo.data;
   const ledger = data?.ledger;
 
@@ -107,6 +112,7 @@ export default function LedgerDemo(_props: Props) {
             {ledger?.ok && <> · {ledger.info.height} blocks</>}
           </p>
         </div>
+        {toolbar}
         {data && data.students.length > 0 && (
           <div className="flex items-center gap-2">
             <label htmlFor="ledger-wallet" className="text-sm text-gray-500 font-body">Wallet</label>
@@ -133,11 +139,12 @@ export default function LedgerDemo(_props: Props) {
           </h2>
           <p className="text-sm text-gray-500 font-body mb-4">
             {demo.error?.message ?? 'This screen reads live from the Hyperledger Fabric network, so it needs the API server, MongoDB and the Fabric network running.'}
+            {data === null && !demo.error && ' (In the design preview there is no sample ledger: blockchain data is never made up.)'}
           </p>
           {!demo.error && (
             <pre className="text-left text-xs font-mono bg-[#1A1B2E] text-emerald-300 rounded-lg p-4 inline-block">
-{`pnpm db:up && pnpm db:seed --reset
-pnpm fabric:up && pnpm ledger:sync
+{`pnpm db:up
+pnpm fabric:up
 pnpm dev:full`}
             </pre>
           )}

@@ -3,6 +3,7 @@ import { AssessmentAttemptModel, UserModel, WalletEventModel, type WalletEventDo
 import { computeEvidenceHash } from "./evidence";
 import { describeLedgerError } from "./gateway";
 import { getLedgerEvent, issueCoinsOnLedger, revokeCoinsOnLedger } from "./skillcoin";
+import { platformWide } from "../db/plugins/tenant-scoped";
 
 export type SyncReport = {
   committed: number;
@@ -24,22 +25,25 @@ type Progress = (message: string) => void;
  * - Issuances go first, so a revocation never refers to an event the ledger
  *   hasn't seen yet.
  */
+const SYNC = "ledger sync covers every school";
+
 export async function syncWalletEventsToLedger(
   options: { resync?: boolean; onProgress?: Progress } = {},
 ): Promise<SyncReport> {
   const progress = options.onProgress ?? (() => {});
+  // One issuer (SchoolMSP, run by Kanavoogle) writes every school's coins, so this covers all schools.
   const query = options.resync
-    ? WalletEventModel.find()
-    : WalletEventModel.find({ "ledger.status": { $in: ["pending", "failed"] } });
+    ? WalletEventModel.find().setOptions({ platformWide: SYNC })
+    : WalletEventModel.find({ "ledger.status": { $in: ["pending", "failed"] } }).setOptions({ platformWide: SYNC });
   const events = await query.sort({ createdAt: 1, _id: 1 });
   const report: SyncReport = { committed: 0, alreadyOnLedger: 0, failed: [] };
   if (events.length === 0) return report;
 
-  const students = await UserModel.find({ _id: { $in: events.map((e) => e.student) } }, { walletId: 1 }).lean();
+  const students = await UserModel.find({ _id: { $in: events.map((e) => e.student) } }, { walletId: 1 }).setOptions({ platformWide: SYNC }).lean();
   const walletIds = new Map(students.map((s) => [s._id.toString(), s.walletId]));
   const attempts = await AssessmentAttemptModel.find({
     _id: { $in: events.flatMap((e) => (e.sourceAttempt ? [e.sourceAttempt] : [])) },
-  });
+  }).setOptions({ platformWide: SYNC });
   const attemptsById = new Map(attempts.map((a) => [a._id.toString(), a]));
 
   const syncOne = async (event: WalletEventDocument) => {
@@ -81,7 +85,7 @@ export async function syncWalletEventsToLedger(
         return;
       }
       await WalletEventModel.updateOne(
-        { _id: event._id },
+        { _id: event._id, school: event.school },
         { $set: { "ledger.status": "failed", "ledger.error": message } },
       );
       report.failed.push({ eventId, error: message });
@@ -111,5 +115,6 @@ function markCommitted(id: Types.ObjectId, txId: string, blockNumber?: number) {
       },
       $unset: { "ledger.error": "" },
     },
+    platformWide(SYNC),
   );
 }

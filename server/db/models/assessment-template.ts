@@ -6,6 +6,7 @@ import {
   TEMPLATE_STATUSES,
 } from "../constants";
 import { Schema, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { tenantScoped } from "../plugins/tenant-scoped";
 
 /**
  * One blueprint row: "draw `count` approved items for `skill` at
@@ -36,6 +37,8 @@ const assignmentSchema = new Schema(
  */
 const assessmentTemplateSchema = new Schema(
   {
+    /** The school this record belongs to. Every query must name it (see plugins/tenant-scoped.ts). */
+    school: { type: Schema.Types.ObjectId, ref: "School", required: true, immutable: true },
     title: { type: String, required: true, trim: true, maxlength: 200 },
     description: { type: String, trim: true, maxlength: 2_000 },
     subject: { type: String, required: true, trim: true, maxlength: 80 },
@@ -91,10 +94,12 @@ assessmentTemplateSchema.pre("validate", function () {
   }
 });
 
-assessmentTemplateSchema.index({ createdBy: 1, status: 1, updatedAt: -1 });
-assessmentTemplateSchema.index({ subject: 1, status: 1 });
-assessmentTemplateSchema.index({ "assignments.classGroup": 1, status: 1 });
-assessmentTemplateSchema.index({ title: "text", description: "text" }); // "Search templates..."
+assessmentTemplateSchema.index({ school: 1, createdBy: 1, status: 1, updatedAt: -1 });
+assessmentTemplateSchema.index({ school: 1, subject: 1, status: 1 });
+assessmentTemplateSchema.index({ school: 1, "assignments.classGroup": 1, status: 1 });
+assessmentTemplateSchema.index({ school: 1, title: "text", description: "text" }); // "Search templates..."
+
+tenantScoped(assessmentTemplateSchema, { name: "AssessmentTemplate" });
 
 export type AssessmentTemplate = InferSchemaType<typeof assessmentTemplateSchema>;
 export type AssessmentTemplateDocument = HydratedDocumentFromSchema<typeof assessmentTemplateSchema>;

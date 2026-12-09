@@ -10,18 +10,22 @@ import {
   AssessmentAttemptModel,
   UserModel,
   WalletEventModel,
+  SchoolModel,
   appendAuditLog,
   resolveVerificationToken,
   walletBalances,
 } from "../db/models";
 import { computeEvidenceHash, describeLedgerError, getChainInfo, getLedgerWallet } from "../ledger";
+import { rateLimit } from "../auth/rate-limit";
 import { ApiError, releasedAttempts, skillTotals } from "./data";
+import { runInSchool } from "../tenancy/context";
 import { formatDate, skillLevel } from "./format";
 
+export const healthRoutes = Router();
 export const publicRoutes = Router();
 
 /** GET /api/health: is MongoDB reachable, and is the Fabric network? */
-publicRoutes.get("/health", async (_req, res) => {
+healthRoutes.get("/health", async (_req, res) => {
   const started = performance.now();
   const mongo = await connectToDatabase()
     .then(async () => {
@@ -41,35 +45,39 @@ publicRoutes.get("/health", async (_req, res) => {
  * against the blockchain: balances must match the ledger, every coin must be
  * on it, and each assessment result must still match its fingerprint there.
  */
-publicRoutes.get("/verify/:code", async (req, res) => {
-  const link = await resolveVerificationToken(req.params.code);
+publicRoutes.get("/verify/:code", rateLimit("verify", 300, 10 * 60_000), async (req, res) => {
+  const link = await resolveVerificationToken(String(req.params.code));
   if (!link) {
     await appendAuditLog({
+      school: null,
       actorRole: "anonymous", action: "verification.view", ip: req.ip, status: "failure",
       details: { label: "Unknown or expired code" },
     });
     throw new ApiError(404, "credential_not_found", "No active credential has that code. It may have expired or been revoked.");
   }
-  const student = await UserModel.findById(link.student);
+  // Everything after this is in the student's school (the code says which).
+  await runInSchool(link.school, async () => {
+  const student = await UserModel.findOne({ _id: link.student, school: link.school });
   if (!student?.walletId) throw new ApiError(404, "credential_not_found", "This credential's wallet no longer exists.");
 
   const disclosed = link.disclosedSkills as SkillKey[];
   const totals = skillTotals(await releasedAttempts(student._id));
-  const balances = new Map((await walletBalances(student._id)).map((b) => [b.skill, b.coins]));
+  const balances = new Map((await walletBalances(student._id, link.school)).map((b) => [b.skill, b.coins]));
+  const school = await SchoolModel.findById(link.school, { name: 1 }).lean();
   const achievements = link.includeAchievements
-    ? await AchievementModel.find({ student: student._id }).sort({ awardedAt: 1 }).lean()
+    ? await AchievementModel.find({ school: link.school, student: student._id }).sort({ awardedAt: 1 }).lean()
     : [];
 
   let ledger;
   try {
     const onChain = await getLedgerWallet(student.walletId);
     const onChainEvents = new Map(onChain.events.map((e) => [e.eventId, e]));
-    const events = await WalletEventModel.find({ student: student._id, skill: { $in: disclosed } }).lean();
+    const events = await WalletEventModel.find({ school: link.school, student: student._id, skill: { $in: disclosed } }).lean();
     const missing = events.filter((e) => !onChainEvents.has(e._id.toString())).length;
     const balanceMismatches = disclosed.filter((skill) => (onChain.balances[skill] ?? 0) !== (balances.get(skill) ?? 0));
 
     const attemptIds = [...new Set(events.flatMap((e) => (e.type === "issued" && e.sourceAttempt ? [e.sourceAttempt.toString()] : [])))];
-    const attempts = await AssessmentAttemptModel.find({ _id: { $in: attemptIds } });
+    const attempts = await AssessmentAttemptModel.find({ school: link.school, _id: { $in: attemptIds } });
     let evidenceMismatches = 0;
     for (const attempt of attempts) {
       const recorded = events
@@ -101,7 +109,7 @@ publicRoutes.get("/verify/:code", async (req, res) => {
     credential: {
       name: `${student.firstName} ${student.lastName}`,
       id: student.walletId,
-      school: student.school ?? "",
+      school: school?.name ?? "",
       grade: `Grade ${student.yearLevel}`,
       issued: formatDate(link.createdAt),
       expires: link.expiresAt ? formatDate(link.expiresAt) : null,
@@ -116,5 +124,6 @@ publicRoutes.get("/verify/:code", async (req, res) => {
       achievements: achievements.map((a) => ({ code: a.code, title: a.title })),
     },
     ledger,
+  });
   });
 });

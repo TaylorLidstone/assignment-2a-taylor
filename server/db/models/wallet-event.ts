@@ -1,6 +1,8 @@
 import { LEDGER_STATUSES, SKILL_KEYS, WALLET_EVENT_TYPES, type SkillKey } from "../constants";
 import { Schema, Types, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
 import { appendOnly } from "../plugins/append-only";
+import { tenantScoped } from "../plugins/tenant-scoped";
+
 
 export type SkillBalance = { skill: SkillKey; coins: number };
 
@@ -14,6 +16,8 @@ export type SkillBalance = { skill: SkillKey; coins: number };
  */
 const walletEventSchema = new Schema(
   {
+    /** The school this record belongs to. Every query must name it (see plugins/tenant-scoped.ts). */
+    school: { type: Schema.Types.ObjectId, ref: "School", required: true, immutable: true },
     student: { type: Schema.Types.ObjectId, ref: "User", required: true },
     skill: { type: String, enum: SKILL_KEYS, required: true },
     type: { type: String, enum: WALLET_EVENT_TYPES, required: true },
@@ -49,7 +53,7 @@ walletEventSchema.pre("validate", function () {
 
 appendOnly(walletEventSchema, { name: "WalletEvent", mutablePaths: ["ledger"] });
 
-walletEventSchema.index({ student: 1, skill: 1, createdAt: -1 }); // wallet history
+walletEventSchema.index({ school: 1, student: 1, skill: 1, createdAt: -1 }); // wallet history
 walletEventSchema.index({ "ledger.status": 1, createdAt: 1 }); // events waiting to sync to Fabric
 // Never issue coins for the same skill from the same attempt twice, even if
 // the issuing code is retried.
@@ -63,14 +67,16 @@ walletEventSchema.index(
   { unique: true, partialFilterExpression: { revokes: { $exists: true } } },
 );
 
+tenantScoped(walletEventSchema, { name: "WalletEvent" });
+
 export type WalletEvent = InferSchemaType<typeof walletEventSchema>;
 export type WalletEventDocument = HydratedDocumentFromSchema<typeof walletEventSchema>;
 export const WalletEventModel = model("WalletEvent", walletEventSchema);
 
 /** Current coin balance per skill for one student (issued minus revoked). */
-export function walletBalances(studentId: Types.ObjectId | string) {
+export function walletBalances(studentId: Types.ObjectId | string, school: Types.ObjectId | string) {
   return WalletEventModel.aggregate<SkillBalance>([
-    { $match: { student: new Types.ObjectId(String(studentId)) } },
+    { $match: { school: new Types.ObjectId(String(school)), student: new Types.ObjectId(String(studentId)) } },
     {
       $group: {
         _id: "$skill",

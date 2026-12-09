@@ -1,5 +1,6 @@
 import { USER_ROLES, USER_STATUSES } from "../constants";
 import { Schema, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { tenantScoped } from "../plugins/tenant-scoped";
 
 /**
  * Public half of a user's key pair. Students' keys are generated in the
@@ -32,7 +33,13 @@ const userSchema = new Schema(
     role: { type: String, enum: USER_ROLES, required: true },
     firstName: { type: String, required: true, trim: true, maxlength: 100 },
     lastName: { type: String, required: true, trim: true, maxlength: 100 },
-    school: { type: String, trim: true, maxlength: 200 },
+    /** The user's school. Empty only for Kanavoogle staff (platform_admin). */
+    school: {
+      type: Schema.Types.ObjectId,
+      ref: "School",
+      immutable: true,
+      required: [function (this: { role?: string }) { return this.role !== "platform_admin"; }, "A school is required"],
+    },
     /** Students only: school year, e.g. 11. */
     yearLevel: { type: Number, min: 1, max: 12 },
     /** Students only: public wallet identifier shown on the wallet, e.g. "DSW-2026-JS-1147". */
@@ -40,12 +47,22 @@ const userSchema = new Schema(
     // 2FA is required for teachers and admins. The login flow enforces that.
     twoFactor: {
       enabled: { type: Boolean, default: false },
-      // Encrypt the TOTP secret before storing it here.
+      // TOTP secret, encrypted with server/security/secrets.ts.
       secret: { type: String, select: false },
+      // Secret being set up, until the user confirms it with a code.
+      pendingSecret: { type: String, select: false },
+      // Last time step accepted, so the same code can't be used twice.
+      lastUsedStep: { type: Number, select: false },
       enrolledAt: { type: Date },
     },
+    /** Set for new accounts and admin password resets: must choose a new password at next sign-in. */
+    mustChangePassword: { type: Boolean, default: false },
+    failedLogins: { type: Number, default: 0 },
+    lockedUntil: { type: Date },
     publicKeys: { type: [publicKeySchema], default: [] },
     status: { type: String, enum: USER_STATUSES, default: "active" },
+    /** Sample-school account (simple password, no 2FA). Only usable while SAMPLE_SCHOOL is on. */
+    sample: { type: Boolean, default: false },
     lastLoginAt: { type: Date },
   },
   {
@@ -64,19 +81,27 @@ const userSchema = new Schema(
       transform(_doc, ret: Record<string, unknown>) {
         delete ret.passwordHash;
         const twoFactor = ret.twoFactor as Record<string, unknown> | undefined;
-        if (twoFactor) delete twoFactor.secret;
+        if (twoFactor) {
+          delete twoFactor.secret;
+          delete twoFactor.pendingSecret;
+          delete twoFactor.lastUsedStep;
+        }
         return ret;
       },
     },
   },
 );
 
-userSchema.index({ role: 1, lastName: 1, firstName: 1 });
+userSchema.index({ school: 1, role: 1, lastName: 1, firstName: 1 });
+userSchema.index({ school: 1, status: 1 });
 // Unique wallet IDs. Users without one (teachers, admins) are left out of the index.
 userSchema.index(
   { walletId: 1 },
   { unique: true, partialFilterExpression: { walletId: { $type: "string" } } },
 );
+
+// Users are looked up across schools only for sign-in, sessions and code checks (platformWide).
+tenantScoped(userSchema, { name: "User" });
 
 export type User = InferSchemaType<typeof userSchema>;
 export type UserDocument = HydratedDocumentFromSchema<typeof userSchema>;
