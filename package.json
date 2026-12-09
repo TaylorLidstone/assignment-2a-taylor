@@ -29,7 +29,8 @@
     "ledger:sync": "tsx server/scripts/ledger-sync.ts",
     "ledger:verify": "tsx server/scripts/ledger-verify.ts",
     "test:ai": "tsx server/tests/ai-agent.test.ts",
-    "test:schools": "tsx server/tests/multischool.test.ts --wipe"
+    "test:schools": "tsx server/tests/multischool.test.ts --wipe",
+    "test:migration": "tsx server/tests/migration.test.ts --wipe"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

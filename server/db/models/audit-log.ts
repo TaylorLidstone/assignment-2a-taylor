@@ -142,7 +142,7 @@ const legacyHolder = globalThis as typeof globalThis & { _auditLegacySchool?: st
  * chain of the school that was migrated (recorded by the migration in
  * PlatformSettings.legacyAuditSchool, read once and cached).
  */
-export function setLegacyChainSchool(school: string | null) {
+export function setLegacyChainSchool(school: string | null | undefined) {
   legacyHolder._auditLegacySchool = school;
 }
 
