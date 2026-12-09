@@ -24,3 +24,4 @@ dist/
 /.backups/
 deploy/.env
 
+ui-screenshots/

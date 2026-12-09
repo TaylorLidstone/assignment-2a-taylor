@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Page } from '../types';
 import { useAccess, useAuth, useUser } from '../lib/auth';
 import { apiGet } from '../lib/api';
@@ -16,13 +16,18 @@ function SchoolSwitcher({ setPage }: { setPage: (page: Page) => void }) {
   const { state, actAs, stopActing } = useAuth();
   const [schools, setSchools] = useState<{ id: string; name: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (state.status !== 'signed-in' || state.preview) return null;
-  const acting = state.acting ? state.school : null;
-  const load = async () => {
-    if (schools) return;
+  const live = state.status === 'signed-in' && !state.preview;
+  const acting = state.status === 'signed-in' && state.acting ? state.school : null;
+  const loadSchools = async () => {
     const result = await apiGet<{ schools: { id: string; name: string }[] }>('/platform/schools');
-    if (result.kind === 'ok') setSchools(result.data.schools);
+    setSchools(result.kind === 'ok' ? result.data.schools : []);
   };
+  useEffect(() => {
+    // Loaded straight away, and again whenever the list is opened (schools may have been added since).
+    if (live && !acting) void loadSchools();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, acting]);
+  if (!live) return null;
   const open = async (id: string) => {
     if (!id) return;
     const reason = window.prompt('Why are you opening this school? (Recorded in the school\'s audit log.)');
@@ -49,13 +54,12 @@ function SchoolSwitcher({ setPage }: { setPage: (page: Page) => void }) {
         <label className="block">
           <span className="text-[10px] font-mono uppercase tracking-widest text-white/40">Open a school as admin</span>
           <select
-            onFocus={load}
-            onMouseDown={load}
+            onFocus={() => void loadSchools()}
             value=""
             onChange={(e) => open(e.target.value)}
             className="mt-1 w-full rounded-lg bg-white/5 border border-white/10 text-xs text-white/80 px-2 py-1.5"
           >
-            <option value="">{schools ? 'Choose a school…' : 'Loading schools…'}</option>
+            <option value="">{!schools ? 'Loading schools…' : schools.length ? 'Choose a school…' : 'No schools yet'}</option>
             {schools?.map((s) => (
               <option key={s.id} value={s.id} className="text-gray-900">
                 {s.name}

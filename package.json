@@ -30,7 +30,8 @@
     "ledger:verify": "tsx server/scripts/ledger-verify.ts",
     "test:ai": "tsx server/tests/ai-agent.test.ts",
     "test:schools": "tsx server/tests/multischool.test.ts --wipe",
-    "test:migration": "tsx server/tests/migration.test.ts --wipe"
+    "test:migration": "tsx server/tests/migration.test.ts --wipe",
+    "test:ui": "node server/tests/ui/platform-walkthrough.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

@@ -213,3 +213,4 @@ deploy/     Production: app Dockerfile, Docker Compose with Caddy (HTTPS), backu
 | `pnpm test:ai` | Test the AI agents' Claude code paths with a scripted stand-in (needs MongoDB, no API key) |
 | `pnpm test:schools` | Two-school tests: isolation, onboarding, acting as a school, plans, allowance, seats, audit chains. **Wipes the database** (test installs only) |
 | `pnpm test:migration` | Tests the single-school → multi-school migration. **Wipes the database** (test installs only) |
+| `pnpm test:ui [dir]` | Browser walkthrough of Kanavoogle and both sample schools, with screenshots (29 checks). Needs a fresh `pnpm sample:school` and `pnpm dev:full` running; adds a school each run |

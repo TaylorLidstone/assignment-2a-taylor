@@ -331,6 +331,9 @@ export default function ItemBank(_: Props) {
           </>
         }
       />
+      {ai.ready && (ai.data.allowance?.state === 'exhausted' || ai.data.allowance?.state === 'paused') && aiBlocked && (
+        <div className="mb-4"><Alert tone="amber">AI is paused. {aiBlocked} You can still write and approve questions yourself.</Alert></div>
+      )}
       <div className="flex flex-wrap gap-2 mb-4">
         {[['', 'All'], ['pending_review', 'Needs review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['retired', 'Retired']].map(([value, label]) => (
           <button key={value} onClick={() => setStatus(value)} className={`px-3 py-1.5 rounded-full text-sm font-body border ${status === value ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-gray-600 border-[#E8EAF0] hover:bg-gray-50'}`}>
