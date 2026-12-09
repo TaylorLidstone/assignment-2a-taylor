@@ -48,6 +48,11 @@ export async function needsMultiSchoolMigration(): Promise<boolean> {
 async function main() {
   const { values } = parseArgs({ options: { "dry-run": { type: "boolean", default: false }, yes: { type: "boolean", default: false } } });
   await connectToDatabase({ autoIndex: false });
+  await migrateMultiSchool({ dryRun: values["dry-run"], yes: values.yes });
+}
+
+/** The migration itself (exported for the tests). */
+export async function migrateMultiSchool(values: { dryRun?: boolean; yes?: boolean }) {
   const db = UserModel.db;
   if (!(await needsMultiSchoolMigration())) {
     console.log("Nothing to migrate: this database is already multi-school (or empty).");
@@ -63,7 +68,7 @@ async function main() {
   console.log(`School: ${old.name} (${schoolId})`);
   console.log("Records that will get the school's id:", counts);
   console.log(`Accounts that will become school admins: ${admins}`);
-  if (values["dry-run"]) return;
+  if (values.dryRun) return;
   if (!values.yes) {
     console.error("\nBack up first (mongodb/backup.sh), then run again with --yes.");
     process.exitCode = 1;

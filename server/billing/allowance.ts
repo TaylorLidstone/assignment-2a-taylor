@@ -155,7 +155,8 @@ export async function assertAiAvailable(req: Request, feature: AiAllowanceFeatur
     throw new ApiError(403, "feature_not_in_plan", `${FEATURE_NAMES[feature]} isn't included in your school's plan.`);
   }
   school = await rollPeriod(school);
-  if (availableMicros(school) < minMicros) throw new ApiError(402, "ai_allowance_exhausted", exhaustedMessage(school));
+  // Always need something left, even for requests that cost nothing (the offline demo), so a used-up allowance pauses AI.
+  if (availableMicros(school) < Math.max(minMicros, 1)) throw new ApiError(402, "ai_allowance_exhausted", exhaustedMessage(school));
   return school;
 }
 
