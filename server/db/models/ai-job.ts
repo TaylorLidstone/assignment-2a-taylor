@@ -1,4 +1,5 @@
 import { Schema, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { tenantScoped } from "../plugins/tenant-scoped";
 
 /** One step of an agent run, shown to the teacher as a timeline. */
 const stepSchema = new Schema(
@@ -16,8 +17,12 @@ const stepSchema = new Schema(
  */
 const aiJobSchema = new Schema(
   {
+    /** The school this record belongs to. Every query must name it (see plugins/tenant-scoped.ts). */
+    school: { type: Schema.Types.ObjectId, ref: "School", required: true, immutable: true },
     kind: { type: String, enum: ["generate_items"], required: true },
-    status: { type: String, enum: ["queued", "running", "succeeded", "failed"], default: "queued" },
+    status: { type: String, enum: ["queued", "running", "succeeded", "failed", "stopped_allowance"], default: "queued" },
+    /** AI allowance held for this job while it runs (released as costs are charged). */
+    reservedMicros: { type: Number, default: 0 },
     requestedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
     params: { type: Schema.Types.Mixed },
     mode: { type: String, enum: ["claude", "offline"], required: true },
@@ -32,7 +37,9 @@ const aiJobSchema = new Schema(
   { timestamps: true },
 );
 
-aiJobSchema.index({ requestedBy: 1, createdAt: -1 });
+aiJobSchema.index({ school: 1, requestedBy: 1, createdAt: -1 });
+
+tenantScoped(aiJobSchema, { name: "AiJob" });
 
 export type AiJob = InferSchemaType<typeof aiJobSchema>;
 export type AiJobDocument = HydratedDocumentFromSchema<typeof aiJobSchema>;

@@ -20,6 +20,8 @@ import { autoMark, buildPaper, computeResult, newSeed } from "../assessment/engi
 import { ApiError } from "./data";
 import { formatDate } from "./format";
 
+import { here } from "../tenancy/here";
+
 export const assessmentRoutes = Router();
 const student = [requireAuth(), requireRole("student")];
 
@@ -43,9 +45,9 @@ function log(req: Request, user: UserDocument, action: string, label: string, ex
 
 /** Templates assigned to the student's classes, with due dates. */
 async function assignedTemplates(studentId: Types.ObjectId) {
-  const classes = await ClassGroupModel.find({ students: studentId, archived: false }, { _id: 1 }).lean();
+  const classes = await ClassGroupModel.find({ school: here(), students: studentId, archived: false }, { _id: 1 }).lean();
   const classIds = classes.map((c) => c._id);
-  const templates = await AssessmentTemplateModel.find({ status: "published", "assignments.classGroup": { $in: classIds } });
+  const templates = await AssessmentTemplateModel.find({ school: here(), status: "published", "assignments.classGroup": { $in: classIds } });
   return templates.map((t) => {
     const assignment = t.assignments.find((a) => classIds.some((id) => id.equals(a.classGroup)));
     return { template: t, classGroup: assignment!.classGroup, dueAt: assignment?.dueAt ?? null };
@@ -75,7 +77,7 @@ async function submit(attempt: AssessmentAttemptDocument, timedOut = false) {
 assessmentRoutes.get("/me/assessments", ...student, async (req, res) => {
   const me = currentUser(req);
   const assigned = await assignedTemplates(me._id);
-  const attempts = await AssessmentAttemptModel.find({ student: me._id }).sort({ createdAt: -1 });
+  const attempts = await AssessmentAttemptModel.find({ school: here(), student: me._id }).sort({ createdAt: -1 });
   for (const a of attempts) await closeIfExpired(a);
   res.json({
     assessments: assigned.map(({ template, dueAt }) => {
@@ -105,7 +107,7 @@ assessmentRoutes.post("/me/assessments/:templateId/start", ...student, async (re
   const assignment = (await assignedTemplates(me._id)).find((a) => a.template._id.equals(templateId));
   if (!assignment) throw new ApiError(404, "not_assigned", "This assessment hasn't been assigned to you");
 
-  const existing = await AssessmentAttemptModel.findOne({ student: me._id, template: templateId }).sort({ createdAt: -1 });
+  const existing = await AssessmentAttemptModel.findOne({ school: here(), student: me._id, template: templateId }).sort({ createdAt: -1 });
   if (existing) {
     await closeIfExpired(existing);
     if (existing.status !== "in_progress") throw new ApiError(409, "already_submitted", "You've already submitted this assessment");
@@ -117,7 +119,7 @@ assessmentRoutes.post("/me/assessments/:templateId/start", ...student, async (re
   const questions = await buildPaper(assignment.template, seed);
   const now = new Date();
   try {
-    const attempt = await AssessmentAttemptModel.create({
+    const attempt = await AssessmentAttemptModel.create({ school: here(), 
       template: templateId,
       student: me._id,
       classGroup: assignment.classGroup,
@@ -132,13 +134,13 @@ assessmentRoutes.post("/me/assessments/:templateId/start", ...student, async (re
   } catch (error) {
     // Two tabs pressed Start at once: use the attempt the other one made.
     if ((error as { code?: number }).code !== 11000) throw error;
-    const attempt = await AssessmentAttemptModel.findOne({ student: me._id, template: templateId, status: "in_progress" });
+    const attempt = await AssessmentAttemptModel.findOne({ school: here(), student: me._id, template: templateId, status: "in_progress" });
     res.json({ attemptId: attempt!._id.toString() });
   }
 });
 
 async function myAttempt(req: Request) {
-  const attempt = await AssessmentAttemptModel.findOne({ _id: objectId(req.params.attemptId, "attempt"), student: currentUser(req)._id });
+  const attempt = await AssessmentAttemptModel.findOne({ school: here(), _id: objectId(req.params.attemptId, "attempt"), student: currentUser(req)._id });
   if (!attempt) throw new ApiError(404, "attempt_not_found", "Assessment attempt not found");
   return attempt;
 }
@@ -147,8 +149,8 @@ async function myAttempt(req: Request) {
 assessmentRoutes.get("/me/attempts/:attemptId", ...student, async (req, res) => {
   const attempt = await myAttempt(req);
   await closeIfExpired(attempt);
-  const template = await AssessmentTemplateModel.findById(attempt.template, { title: 1, subject: 1, durationMinutes: 1 }).lean();
-  const items = await AssessmentItemModel.find({ _id: { $in: attempt.questions.map((q) => q.item) } }, { prompt: 1, options: 1, type: 1 }).lean();
+  const template = await AssessmentTemplateModel.findOne({ _id: attempt.template, school: here() }, { title: 1, subject: 1, durationMinutes: 1 }).lean();
+  const items = await AssessmentItemModel.find({ school: here(), _id: { $in: attempt.questions.map((q) => q.item) } }, { prompt: 1, options: 1, type: 1 }).lean();
   const byId = new Map(items.map((i) => [i._id.toString(), i]));
   res.json({
     attemptId: attempt._id.toString(),
@@ -215,10 +217,10 @@ assessmentRoutes.post("/me/attempts/:attemptId/submit", ...student, async (req, 
 /** GET /api/me/consents: the student's teachers and what each may see. */
 assessmentRoutes.get("/me/consents", ...student, async (req, res) => {
   const me = currentUser(req);
-  const classes = await ClassGroupModel.find({ students: me._id, archived: false }, { name: 1, teachers: 1 }).lean();
+  const classes = await ClassGroupModel.find({ school: here(), students: me._id, archived: false }, { name: 1, teachers: 1 }).lean();
   const teacherIds = [...new Set(classes.flatMap((c) => c.teachers.map(String)))];
-  const teachers = await UserModel.find({ _id: { $in: teacherIds }, status: "active" }, { firstName: 1, lastName: 1, email: 1 }).lean();
-  const consents = await ConsentModel.find({ student: me._id }).sort({ createdAt: -1 }).lean();
+  const teachers = await UserModel.find({ school: here(), _id: { $in: teacherIds }, status: "active" }, { firstName: 1, lastName: 1, email: 1 }).lean();
+  const consents = await ConsentModel.find({ school: here(), student: me._id }).sort({ createdAt: -1 }).lean();
   res.json({
     teachers: teachers.map((t) => {
       const active = consents.find((c) => c.grantee.equals(t._id) && c.active && c.scope === "individual_results");
@@ -244,11 +246,11 @@ assessmentRoutes.get("/me/consents", ...student, async (req, res) => {
 assessmentRoutes.post("/me/consents", ...student, async (req, res) => {
   const me = currentUser(req);
   const teacherId = objectId(req.body?.teacherId, "teacher");
-  const teachesMe = await ClassGroupModel.exists({ students: me._id, teachers: teacherId, archived: false });
+  const teachesMe = await ClassGroupModel.exists({ school: here(), students: me._id, teachers: teacherId, archived: false });
   if (!teachesMe) throw new ApiError(400, "not_your_teacher", "You can only give consent to your own teachers");
-  const existing = await ConsentModel.findOne({ student: me._id, grantee: teacherId, scope: "individual_results", active: true });
-  if (!existing) await ConsentModel.create({ student: me._id, grantee: teacherId, scope: "individual_results" });
-  const teacher = await UserModel.findById(teacherId, { firstName: 1, lastName: 1 }).lean();
+  const existing = await ConsentModel.findOne({ school: here(), student: me._id, grantee: teacherId, scope: "individual_results", active: true });
+  if (!existing) await ConsentModel.create({ school: here(), student: me._id, grantee: teacherId, scope: "individual_results" });
+  const teacher = await UserModel.findOne({ _id: teacherId, school: here() }, { firstName: 1, lastName: 1 }).lean();
   await log(req, me, "consent.grant", `Consent given to ${teacher?.firstName} ${teacher?.lastName}`);
   res.status(201).json({ ok: true });
 });
@@ -256,12 +258,12 @@ assessmentRoutes.post("/me/consents", ...student, async (req, res) => {
 /** DELETE /api/me/consents/:consentId: withdraw consent (kept in history). */
 assessmentRoutes.delete("/me/consents/:consentId", ...student, async (req, res) => {
   const me = currentUser(req);
-  const consent = await ConsentModel.findOne({ _id: objectId(req.params.consentId, "consent"), student: me._id, active: true });
+  const consent = await ConsentModel.findOne({ school: here(), _id: objectId(req.params.consentId, "consent"), student: me._id, active: true });
   if (!consent) throw new ApiError(404, "consent_not_found", "That consent isn't active");
   consent.active = false;
   consent.revokedAt = new Date();
   await consent.save();
-  const teacher = await UserModel.findById(consent.grantee, { firstName: 1, lastName: 1 }).lean();
+  const teacher = await UserModel.findOne({ _id: consent.grantee, school: here() }, { firstName: 1, lastName: 1 }).lean();
   await log(req, me, "consent.revoke", `Consent withdrawn from ${teacher?.firstName} ${teacher?.lastName}`);
   res.json({ ok: true });
 });
@@ -270,7 +272,7 @@ assessmentRoutes.delete("/me/consents/:consentId", ...student, async (req, res) 
 
 /** GET /api/me/verification-links */
 assessmentRoutes.get("/me/verification-links", ...student, async (req, res) => {
-  const links = await VerificationLinkModel.find({ student: currentUser(req)._id }).sort({ createdAt: -1 }).lean();
+  const links = await VerificationLinkModel.find({ school: here(), student: currentUser(req)._id }).sort({ createdAt: -1 }).lean();
   const now = new Date();
   res.json({
     links: links.map((l) => ({
@@ -294,7 +296,7 @@ assessmentRoutes.post("/me/verification-links", ...student, async (req, res) => 
   if (skills.length === 0) throw new ApiError(400, "no_skills", "Choose at least one skill to share");
   const days = Number(req.body?.expiresInDays ?? 30);
   if (!Number.isFinite(days) || days < 1 || days > 365) throw new ApiError(400, "invalid_expiry", "Links can last from 1 to 365 days");
-  const { link, code } = await createVerificationLink({
+  const { link, code } = await createVerificationLink({ school: here(),
     student: me._id,
     disclosedSkills: skills,
     includeAchievements: Boolean(req.body?.includeAchievements),

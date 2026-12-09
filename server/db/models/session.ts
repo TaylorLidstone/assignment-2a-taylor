@@ -11,6 +11,9 @@ const sessionSchema = new Schema(
     user: { type: Schema.Types.ObjectId, ref: "User", required: true },
     /** Password accepted, but the 2FA code hasn't been entered yet. */
     pendingTwoFactor: { type: Boolean, default: false },
+    /** Kanavoogle staff only: the school they are currently acting in as its admin (logged). */
+    actingSchool: { type: Schema.Types.ObjectId, ref: "School" },
+    actingSince: { type: Date },
     expiresAt: { type: Date, required: true },
     lastSeenAt: { type: Date, default: Date.now },
     ip: { type: String, maxlength: 64 },

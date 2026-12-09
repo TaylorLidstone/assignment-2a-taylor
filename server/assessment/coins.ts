@@ -1,6 +1,7 @@
 // Issues skill coins and achievements when results are released, and keeps
 // the Hyperledger Fabric ledger in step with MongoDB.
 import type { Types } from "mongoose";
+import { runInSchool } from "../tenancy/context";
 import { SKILL_KEYS, skillLabel, type SkillKey } from "../db/constants";
 import {
   AchievementModel,
@@ -29,6 +30,7 @@ export async function issueRewards(attempt: AssessmentAttemptDocument, actor?: T
     if (coins < 1) continue;
     try {
       await WalletEventModel.create({
+        school: attempt.school,
         student: attempt.student,
         skill: s.skill,
         type: "issued",
@@ -44,7 +46,7 @@ export async function issueRewards(attempt: AssessmentAttemptDocument, actor?: T
   }
 
   // Achievements: earned once each, with this attempt as evidence.
-  const released = await AssessmentAttemptModel.find({ student: attempt.student, status: "released" }, { result: 1 }).lean();
+  const released = await AssessmentAttemptModel.find({ school: attempt.school, student: attempt.student, status: "released" }, { result: 1 }).lean();
   const assessedSkills = new Set(released.flatMap((a) => a.result?.skillScores.map((s) => s.skill) ?? []));
   const awards: { code: string; title: string; description: string; skill?: SkillKey }[] = [];
   awards.push({ code: "first-assessment", title: "First Assessment", description: "Completed a first skills assessment" });
@@ -61,7 +63,7 @@ export async function issueRewards(attempt: AssessmentAttemptDocument, actor?: T
   const earned: string[] = [];
   for (const award of awards) {
     try {
-      await AchievementModel.create({ student: attempt.student, evidence: attempt._id, ...award });
+      await AchievementModel.create({ school: attempt.school, student: attempt.student, evidence: attempt._id, ...award });
       earned.push(award.title);
     } catch (error) {
       if (!isDuplicate(error)) throw error;
@@ -81,7 +83,8 @@ export function syncLedgerSoon(): void {
     queued = true;
     return;
   }
-  running = (async () => {
+  // The sync covers every school, so it runs outside any one request's school.
+  running = runInSchool(null, async () => {
     try {
       const report = await syncWalletEventsToLedger();
       if (report.committed || report.failed.length) {
@@ -89,6 +92,7 @@ export function syncLedgerSoon(): void {
       }
       if (report.failed.length) {
         await appendAuditLog({
+          school: null,
           actorRole: "system",
           action: "ledger.sync",
           status: "warning",
@@ -104,7 +108,7 @@ export function syncLedgerSoon(): void {
         syncLedgerSoon();
       }
     }
-  })();
+  });
 }
 
 /** Retries anything not yet on the ledger every few minutes (e.g. after the network was down). */
@@ -112,7 +116,7 @@ export function startLedgerRetryLoop(intervalMs = Number(process.env.LEDGER_RETR
   if (process.env.LEDGER_SYNC === "off") return;
   const tick = async () => {
     try {
-      const waiting = await WalletEventModel.exists({ "ledger.status": { $in: ["pending", "failed"] } });
+      const waiting = await WalletEventModel.exists({ "ledger.status": { $in: ["pending", "failed"] } }).setOptions({ platformWide: "ledger retry covers every school" });
       if (waiting) syncLedgerSoon();
     } catch {
       // database not reachable yet; try again next time

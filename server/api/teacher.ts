@@ -9,6 +9,8 @@ import {
   ClassGroupModel,
   UserModel,
   verifyAuditChain,
+  chainFor,
+  chainFilter,
   type AssessmentAttemptDocument,
 } from "../db/models";
 import { currentUser, requireAuth, requireRole } from "../auth/session";
@@ -24,25 +26,27 @@ import {
   skillName,
 } from "./format";
 
+import { here } from "../tenancy/here";
+
 export const teacherRoutes = Router();
 
 /** Class Results: one of the teacher's classes (admins: any class). */
-teacherRoutes.get("/classes/current/results", requireAuth(), requireRole("teacher", "admin"), async (req, res) => {
+teacherRoutes.get("/classes/current/results", requireAuth(), requireRole("teacher", "school_admin"), async (req, res) => {
   const viewer = currentUser(req);
   // Teachers see their own classes; admins can open any class.
-  const scope = viewer.role === "teacher" ? { teachers: viewer._id, archived: false } : { archived: false };
+  const scope = viewer.role === "teacher" ? { school: here(), teachers: viewer._id, archived: false } : { school: here(), archived: false };
   const classes = await ClassGroupModel.find(scope, { name: 1 }).sort({ name: 1 }).lean();
   const requested = typeof req.query.classId === "string" ? req.query.classId : undefined;
   const chosen = classes.find((c) => c._id.toString() === requested) ?? classes[0];
   if (!chosen) {
     throw new ApiError(404, "class_not_found", viewer.role === "teacher" ? "You haven't been assigned to a class yet. Ask an administrator." : "No classes have been set up yet.");
   }
-  const classGroup = (await ClassGroupModel.findById(chosen._id))!;
-  const teacherDocs = await UserModel.find({ _id: { $in: classGroup.teachers } }, { firstName: 1, lastName: 1 }).lean();
+  const classGroup = (await ClassGroupModel.findOne({ _id: chosen._id, school: here() }))!;
+  const teacherDocs = await UserModel.find({ school: here(), _id: { $in: classGroup.teachers } }, { firstName: 1, lastName: 1 }).lean();
   const teacherNames = teacherDocs.map((t) => `${t.firstName} ${t.lastName}`).join(", ");
-  const students = await UserModel.find({ _id: { $in: classGroup.students } }).sort({ lastName: 1 });
-  const attempts = await AssessmentAttemptModel.find({ student: { $in: classGroup.students }, status: "released" }).sort({ releasedAt: 1 });
-  const assigned = await AssessmentTemplateModel.countDocuments({ status: "published", "assignments.classGroup": classGroup._id });
+  const students = await UserModel.find({ school: here(), _id: { $in: classGroup.students } }).sort({ lastName: 1 });
+  const attempts = await AssessmentAttemptModel.find({ school: here(), student: { $in: classGroup.students }, status: "released" }).sort({ releasedAt: 1 });
+  const assigned = await AssessmentTemplateModel.countDocuments({ school: here(), status: "published", "assignments.classGroup": classGroup._id });
   const averages = await groupSkillAverages(classGroup.students);
 
   const rows = students.map((student) => {
@@ -91,9 +95,9 @@ teacherRoutes.get("/classes/current/results", requireAuth(), requireRole("teache
 });
 
 /** Assessment Templates */
-teacherRoutes.get("/templates", requireAuth(), requireRole("teacher", "admin"), async (_req, res) => {
-  const templates = await AssessmentTemplateModel.find().sort({ createdAt: 1 });
-  const attempts = await AssessmentAttemptModel.find({}, { template: 1, status: 1, startedAt: 1, releasedAt: 1, result: 1 }).lean();
+teacherRoutes.get("/templates", requireAuth(), requireRole("teacher", "school_admin"), async (_req, res) => {
+  const templates = await AssessmentTemplateModel.find({ school: here() }).sort({ createdAt: 1 });
+  const attempts = await AssessmentAttemptModel.find({ school: here() }, { template: 1, status: 1, startedAt: 1, releasedAt: 1, result: 1 }).lean();
   const weekAgo = Date.now() - 7 * 86_400_000;
   const released = attempts.filter((a) => a.status === "released");
 
@@ -177,33 +181,57 @@ const ACTION_LABELS: Record<string, string> = {
   "class.join": "Joined Class",
   "class.join_code": "Class Code Changed",
   "school.staff_code": "Staff Code Changed",
+  "starter.import": "Starter Questions Imported",
+  "platform.school.create": "School Added",
+  "platform.school.update": "Subscription Changed",
+  "platform.invite": "Setup Link Made",
+  "platform.invite.revoke": "Setup Link Cancelled",
+  "platform.topup": "AI Credits Added",
+  "platform.act_as": "Kanavoogle Opened School",
+  "platform.act_as.end": "Kanavoogle Closed School",
+  "platform.plan.create": "Plan Created",
+  "platform.plan.update": "Plan Updated",
+  "platform.settings": "Platform Settings Changed",
+  "platform.starter.create": "Starter Question Added",
+  "platform.starter.update": "Starter Question Updated",
+  "platform.migration": "Moved to Multi-School",
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  anonymous: "External",
+  school_admin: "School admin",
+  platform_admin: "Kanavoogle",
+  admin: "Admin",
 };
 
 const STATUS_LABELS = { success: "Success", warning: "Warning", denied: "Warning", failure: "Error" } as const;
 
 /** Access & Audit Logs: newest first, with a check of the hash chain. */
 teacherRoutes.get("/audit-logs", requireAuth(), async (req, res) => {
-  // Admins see everything. Teachers see their own actions and events about
-  // their students. Students see who accessed their data.
+  // Each school has its own log (and Kanavoogle has a platform log). School
+  // admins see their school's whole log. Teachers see their own actions and
+  // events about their students. Students see who accessed their data.
   const viewer = currentUser(req);
-  let filter = {};
+  const chain = chainFor(req.tenant?.schoolId ?? null);
+  let filter: Record<string, unknown> = {};
   if (viewer.role === "teacher") {
-    const classes = await ClassGroupModel.find({ teachers: viewer._id }, { students: 1 }).lean();
+    const classes = await ClassGroupModel.find({ school: here(), teachers: viewer._id }, { students: 1 }).lean();
     filter = { $or: [{ actor: viewer._id }, { subjectStudent: { $in: classes.flatMap((c) => c.students) } }] };
   } else if (viewer.role === "student") {
     filter = { $or: [{ subjectStudent: viewer._id }, { actor: viewer._id }] };
   }
-  const entries = await AuditLogModel.find(filter).sort({ seq: -1 }).limit(300).lean();
+  const entries = await AuditLogModel.find({ $and: [await chainFilter(chain), filter] }).sort({ seq: -1 }).limit(300).lean();
+  // Actors can be Kanavoogle staff (no school), so names are looked up by id only.
   const people = new Map(
-    (await UserModel.find({ _id: { $in: entries.flatMap((e) => (e.actor ? [e.actor] : [])) } }, { firstName: 1, lastName: 1 }).lean()).map(
+    (await UserModel.find({ _id: { $in: entries.flatMap((e) => (e.actor ? [e.actor] : [])) } }, { firstName: 1, lastName: 1 }).setOptions({ platformWide: "names of the people in this log" }).lean()).map(
       (u) => [u._id.toString(), `${u.firstName} ${u.lastName}`],
     ),
   );
-  const chain = await verifyAuditChain();
+  const verification = await verifyAuditChain(chain);
 
   res.json({
     lastUpdated: entries[0] ? formatTimestamp(entries[0].at) : "-",
-    chain: chain.ok ? { ok: true, checked: chain.checked } : { ok: false, checked: chain.checked, brokenAt: chain.brokenAt, reason: chain.reason },
+    chain: verification.ok ? { ok: true, checked: verification.checked } : { ok: false, checked: verification.checked, brokenAt: verification.brokenAt, reason: verification.reason },
     logs: entries.map((e) => {
       const details = (e.details ?? {}) as { label?: string; reason?: string };
       let action = ACTION_LABELS[e.action] ?? capitalize(e.action.replace(/[._]/g, " "));
@@ -212,7 +240,7 @@ teacherRoutes.get("/audit-logs", requireAuth(), async (req, res) => {
       return {
         id: `LOG-${String(e.seq).padStart(4, "0")}`,
         user: e.actor ? (people.get(e.actor.toString()) ?? "Unknown") : e.actorRole === "system" ? "System" : "Unknown",
-        role: e.actorRole === "anonymous" ? "External" : capitalize(e.actorRole),
+        role: e.actingAs ? "Kanavoogle support" : ROLE_LABELS[e.actorRole] ?? capitalize(e.actorRole),
         action,
         resource: details.label ?? e.resource?.type ?? "-",
         ip: e.ip ?? "-",

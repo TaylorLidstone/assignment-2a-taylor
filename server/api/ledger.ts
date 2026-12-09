@@ -8,8 +8,8 @@ import {
   SKILL_KEYS,
   UserModel,
   WalletEventModel,
+  SchoolModel,
   connectToDatabase,
-  currentSchool,
   walletBalances,
   type SkillKey,
 } from "../db";
@@ -24,7 +24,9 @@ import {
   type LedgerCoinEvent,
   type LedgerWallet,
 } from "../ledger";
+import type { Types } from "mongoose";
 import { requireAuth, requireRole } from "../auth/session";
+import { schoolIdOf } from "../tenancy/scope";
 import { LEDGER_ORGS, ledgerChaincode, ledgerChannel } from "../ledger/config";
 
 const BLOCKS_SHOWN = 6;
@@ -58,18 +60,19 @@ function emptyBalances(): Record<SkillKey, number> {
   return Object.fromEntries(SKILL_KEYS.map((key) => [key, 0])) as Record<SkillKey, number>;
 }
 
-export async function loadLedgerOverview(requestedWallet?: string): Promise<LedgerOverviewData> {
+/** One school's view of the ledger: its students' wallets, checked against its own records. */
+export async function loadLedgerOverview(school: Types.ObjectId, requestedWallet?: string): Promise<LedgerOverviewData> {
   await connectToDatabase();
 
   const studentDocs = await UserModel.find(
-    { role: "student", walletId: { $type: "string" } },
+    { school, role: "student", walletId: { $type: "string" } },
     { firstName: 1, lastName: 1, walletId: 1 },
   )
     .sort({ lastName: 1 })
     .lean();
   const students = studentDocs.map((s) => ({ walletId: s.walletId!, name: `${s.firstName} ${s.lastName}` }));
   // Default: the student with the most recent coins.
-  const latest = await WalletEventModel.findOne({}, { student: 1 }).sort({ createdAt: -1 }).lean();
+  const latest = await WalletEventModel.findOne({ school }, { student: 1 }).sort({ createdAt: -1 }).lean();
   const latestWallet = latest ? studentDocs.find((s) => s._id.equals(latest.student))?.walletId : undefined;
   const walletId = (requestedWallet?.trim() || latestWallet || students[0]?.walletId || "").toUpperCase();
   const student = studentDocs.find((s) => s.walletId === walletId);
@@ -100,17 +103,17 @@ export async function loadLedgerOverview(requestedWallet?: string): Promise<Ledg
   const blockNumbers: Record<string, number | undefined> = {};
 
   if (student) {
-    for (const { skill, coins } of await walletBalances(student._id)) schoolBalances[skill] = coins;
+    for (const { skill, coins } of await walletBalances(student._id, school)) schoolBalances[skill] = coins;
 
-    const events = await WalletEventModel.find({ student: student._id }, { type: 1, sourceAttempt: 1, ledger: 1 }).lean();
+    const events = await WalletEventModel.find({ school, student: student._id }, { type: 1, sourceAttempt: 1, ledger: 1 }).lean();
     for (const event of events) blockNumbers[event._id.toString()] = event.ledger?.blockNumber ?? undefined;
 
     const onLedger = new Map<string, LedgerCoinEvent>(
       ledger.ok && ledger.wallet ? ledger.wallet.events.map((e) => [e.eventId, e]) : [],
     );
-    const attempts = await AssessmentAttemptModel.find({ student: student._id, status: "released" }).sort({ releasedAt: 1 });
+    const attempts = await AssessmentAttemptModel.find({ school, student: student._id, status: "released" }).sort({ releasedAt: 1 });
     const templates = new Map(
-      (await AssessmentTemplateModel.find({ _id: { $in: attempts.map((a) => a.template) } }, { title: 1, subject: 1 }).lean()).map(
+      (await AssessmentTemplateModel.find({ school, _id: { $in: attempts.map((a) => a.template) } }, { title: 1, subject: 1 }).lean()).map(
         (t) => [t._id.toString(), t],
       ),
     );
@@ -153,16 +156,17 @@ export const ledgerRoutes = Router();
  * GET /api/ledger/overview?wallet=DSW-...: everything the Blockchain Ledger screen
  * shows. Administrators only.
  */
-ledgerRoutes.get("/ledger/overview", requireAuth(), requireRole("admin"), async (req, res) => {
+ledgerRoutes.get("/ledger/overview", requireAuth(), requireRole("school_admin"), async (req, res) => {
   const wallet = typeof req.query.wallet === "string" ? req.query.wallet : undefined;
-  const [data, school] = await Promise.all([loadLedgerOverview(wallet), currentSchool()]);
+  const schoolId = schoolIdOf(req);
+  const [data, school] = await Promise.all([loadLedgerOverview(schoolId, wallet), SchoolModel.findById(schoolId, { name: 1 }).lean()]);
   res.json({
     ...data,
     network: {
       channel: ledgerChannel(),
       chaincode: ledgerChaincode(),
-      // The school's display name comes from School Settings; its blockchain identity is SchoolMSP.
-      organisations: Object.values(LEDGER_ORGS).map((org) => ({ id: org.mspId, name: org.mspId === "SchoolMSP" ? (school?.name ?? org.name) : org.name, role: org.role })),
+      // SchoolMSP issues coins for every school Kanavoogle hosts, this one included.
+      organisations: Object.values(LEDGER_ORGS).map((org) => ({ id: org.mspId, name: org.mspId === "SchoolMSP" ? `School issuer (for ${school?.name ?? "this school"})` : org.name, role: org.role })),
       endorsementPolicy: "AND('SchoolMSP.peer', 'KanavoogleMSP.peer')",
     },
   });

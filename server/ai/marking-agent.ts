@@ -8,7 +8,7 @@
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { offlineFeedback, offlineMarks } from "./offline";
-import { AiError, aiModel, checkStop, claudeClient, fallbackFor } from "./provider";
+import { AiError, checkStop, claudeClient, fallbackFor, modelFor } from "./provider";
 import type { ClaudeClient } from "./item-agent";
 
 export type MarkInput = { itemId: string; skill: string; prompt: string; modelAnswer: string; rubric: string; maxPoints: number; answer: string };
@@ -47,9 +47,9 @@ export async function suggestMarks(questions: MarkInput[], mode: "claude" | "off
     .map((q) => `Answer id: ${q.itemId}\nSkill: ${q.skill}. Maximum marks: ${q.maxPoints}\nQuestion: ${q.prompt}\nMarking guide: ${q.rubric || "(none given: judge against the model answer)"}\nModel answer: ${q.modelAnswer || "(none)"}\nStudent's answer: """${q.answer}"""`)
     .join("\n\n---\n\n");
   const response = await (client ?? claudeClient()).beta.messages.parse({
-    model: aiModel(),
+    model: modelFor("mark_suggest"),
     max_tokens: 16000,
-    ...fallbackFor(aiModel()),
+    ...fallbackFor(modelFor("mark_suggest")),
     system: MARKING_SYSTEM,
     messages: [{ role: "user", content }],
     output_config: { format: betaZodOutputFormat(MarksSchema), effort: "medium" },
@@ -82,9 +82,9 @@ export async function draftFeedback(input: FeedbackInput, mode: "claude" | "offl
     ...input.questions.map((q, i) => `${i + 1}. [${q.skill}] ${q.prompt}\n   Answer: ${q.answer || "(blank)"}\n   Mark: ${q.points ?? "?"}/${q.maxPoints}`),
   ].join("\n");
   const response = await (client ?? claudeClient()).beta.messages.parse({
-    model: aiModel(),
+    model: modelFor("feedback_draft"),
     max_tokens: 16000,
-    ...fallbackFor(aiModel()),
+    ...fallbackFor(modelFor("feedback_draft")),
     system: FEEDBACK_SYSTEM,
     messages: [{ role: "user", content }],
     output_config: { format: betaZodOutputFormat(z.object({ feedback: z.string() })), effort: "low" },

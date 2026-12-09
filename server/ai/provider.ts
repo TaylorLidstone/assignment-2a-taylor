@@ -1,6 +1,6 @@
 // Which AI the app uses, and the shared Claude client.
 //
-//   ANTHROPIC_API_KEY set     -> "claude": real Claude (AI_MODEL, or DEFAULT_MODEL below)
+//   ANTHROPIC_API_KEY set     -> "claude": real Claude (models per feature: modelFor below)
 //   AI_OFFLINE_DEMO=on, or    -> "offline": a scripted stand-in that runs the same
 //   sample school with no key    workflow, clearly labelled "Offline demo (not real AI)"
 //   otherwise                 -> "off": AI features say "AI isn't set up"
@@ -18,19 +18,34 @@ export function aiMode(): AiMode {
   return "off";
 }
 
-/** The Claude model used when AI_MODEL isn't set. */
+/** The model that writes questions when AI_MODEL isn't set (quality matters most here). */
 export const DEFAULT_MODEL = "claude-opus-5-5";
+/** The model for marking suggestions and feedback drafts when AI_MARKING_MODEL isn't set (frequent, simpler). */
+export const DEFAULT_MARKING_MODEL = "claude-sonnet-5-5";
 
+export type ModelFeature = "item_author" | "item_validate" | "mark_suggest" | "feedback_draft";
+
+/** Which model each AI feature uses. */
+export function modelFor(feature: ModelFeature): string {
+  if (feature === "item_author") return process.env.AI_MODEL || DEFAULT_MODEL;
+  if (feature === "item_validate") return process.env.AI_VALIDATOR_MODEL || modelFor("item_author");
+  return process.env.AI_MARKING_MODEL || DEFAULT_MARKING_MODEL;
+}
+
+/** The question-writing model (kept for callers that just need "the" model). */
 export function aiModel(): string {
-  return process.env.AI_MODEL || DEFAULT_MODEL;
+  return modelFor("item_author");
 }
 
 export function aiStatus() {
   const mode = aiMode();
+  const writing = modelFor("item_author");
+  const marking = modelFor("mark_suggest");
   return {
     mode,
-    model: mode === "claude" ? aiModel() : mode === "offline" ? OFFLINE_MODEL : null,
-    label: mode === "claude" ? `Claude (${aiModel()})` : mode === "offline" ? "Offline demo (not real AI)" : "Not set up",
+    model: mode === "claude" ? writing : mode === "offline" ? OFFLINE_MODEL : null,
+    markingModel: mode === "claude" ? marking : mode === "offline" ? OFFLINE_MODEL : null,
+    label: mode === "claude" ? `Claude (${writing} writes questions, ${marking} helps with marking)` : mode === "offline" ? "Offline demo (not real AI)" : "Not set up",
   };
 }
 

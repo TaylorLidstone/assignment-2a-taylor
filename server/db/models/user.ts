@@ -1,5 +1,6 @@
 import { USER_ROLES, USER_STATUSES } from "../constants";
 import { Schema, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { tenantScoped } from "../plugins/tenant-scoped";
 
 /**
  * Public half of a user's key pair. Students' keys are generated in the
@@ -32,7 +33,13 @@ const userSchema = new Schema(
     role: { type: String, enum: USER_ROLES, required: true },
     firstName: { type: String, required: true, trim: true, maxlength: 100 },
     lastName: { type: String, required: true, trim: true, maxlength: 100 },
-    school: { type: String, trim: true, maxlength: 200 },
+    /** The user's school. Empty only for Kanavoogle staff (platform_admin). */
+    school: {
+      type: Schema.Types.ObjectId,
+      ref: "School",
+      immutable: true,
+      required: [function (this: { role?: string }) { return this.role !== "platform_admin"; }, "A school is required"],
+    },
     /** Students only: school year, e.g. 11. */
     yearLevel: { type: Number, min: 1, max: 12 },
     /** Students only: public wallet identifier shown on the wallet, e.g. "DSW-2026-JS-1147". */
@@ -85,12 +92,16 @@ const userSchema = new Schema(
   },
 );
 
-userSchema.index({ role: 1, lastName: 1, firstName: 1 });
+userSchema.index({ school: 1, role: 1, lastName: 1, firstName: 1 });
+userSchema.index({ school: 1, status: 1 });
 // Unique wallet IDs. Users without one (teachers, admins) are left out of the index.
 userSchema.index(
   { walletId: 1 },
   { unique: true, partialFilterExpression: { walletId: { $type: "string" } } },
 );
+
+// Users are looked up across schools only for sign-in, sessions and code checks (platformWide).
+tenantScoped(userSchema, { name: "User" });
 
 export type User = InferSchemaType<typeof userSchema>;
 export type UserDocument = HydratedDocumentFromSchema<typeof userSchema>;

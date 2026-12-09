@@ -14,7 +14,7 @@
 import "./load-env";
 import { SKILL_KEYS, skillLabel } from "../db/constants";
 import { connectToDatabase, disconnectFromDatabase } from "../db/connect";
-import { AssessmentAttemptModel, AssessmentTemplateModel, UserModel, WalletEventModel, walletBalances } from "../db/models";
+import { AssessmentAttemptModel, AssessmentTemplateModel, SchoolModel, UserModel, WalletEventModel, walletBalances } from "../db/models";
 import { computeEvidenceHash } from "../ledger/evidence";
 import { getChainInfo } from "../ledger/explorer";
 import { closeLedgerConnections, describeLedgerError } from "../ledger/gateway";
@@ -25,28 +25,36 @@ const [bold, dim, green, red, yellow] = ["1", "2", "32", "31", "33"].map(color);
 
 async function main() {
   await connectToDatabase({ autoIndex: false });
-  const walletArg = process.argv.slice(2).find((a) => !a.startsWith("--"))?.toUpperCase();
+  const args = process.argv.slice(2);
+  const schoolArg = args.includes("--school") ? args[args.indexOf("--school") + 1] : undefined;
+  const walletArg = args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--school")?.toUpperCase();
+  const school = schoolArg ? await SchoolModel.findOne(/^[a-f0-9]{24}$/i.test(schoolArg) ? { _id: schoolArg } : { walletPrefix: schoolArg.toUpperCase() }) : null;
+  if (schoolArg && !school) throw new Error(`No school with wallet prefix or id "${schoolArg}"`);
   const info = await getChainInfo();
   console.log(`${bold("Ledger")}: ${info.height} blocks on channel skillschannel\n`);
 
-  const students = await UserModel.find({ role: "student", walletId: walletArg ?? { $type: "string" } }, { firstName: 1, lastName: 1, walletId: 1 }).sort({ lastName: 1 }).lean();
+  // Every school's wallets (or one school's, with --school), checked against that school's records.
+  const students = await UserModel.find({ role: "student", walletId: walletArg ?? { $type: "string" }, ...(school ? { school: school._id } : {}) }, { firstName: 1, lastName: 1, walletId: 1, school: 1 })
+    .setOptions({ platformWide: "ledger audit" })
+    .sort({ lastName: 1 })
+    .lean();
   if (walletArg && students.length === 0) throw new Error(`No student with wallet ID ${walletArg}`);
   let problems = 0;
   let pending = 0;
 
   for (const student of students) {
     const walletId = student.walletId!;
-    const events = await WalletEventModel.find({ student: student._id }).lean();
+    const events = await WalletEventModel.find({ school: student.school, student: student._id }).lean();
     if (events.length === 0) continue;
     const ledger = await getLedgerWallet(walletId);
-    const school = new Map((await walletBalances(student._id)).map((b) => [b.skill, b.coins]));
+    const inDatabase = new Map((await walletBalances(student._id, student.school!)).map((b) => [b.skill, b.coins]));
     const lines: string[] = [];
 
     const waiting = events.filter((e) => e.ledger?.status !== "committed").length;
     pending += waiting;
     for (const skill of SKILL_KEYS) {
       const onLedger = ledger.balances[skill] ?? 0;
-      const inDb = school.get(skill) ?? 0;
+      const inDb = inDatabase.get(skill) ?? 0;
       if (onLedger !== inDb && !waiting) {
         problems += 1;
         lines.push(red(`  ✗ ${skillLabel(skill)}: ledger ${onLedger}, database ${inDb}`));
@@ -54,14 +62,14 @@ async function main() {
     }
 
     const recorded = new Map(ledger.events.map((e) => [e.eventId, e.evidenceHash]));
-    const attempts = await AssessmentAttemptModel.find({ _id: { $in: events.flatMap((e) => (e.sourceAttempt ? [e.sourceAttempt] : [])) } });
+    const attempts = await AssessmentAttemptModel.find({ school: student.school, _id: { $in: events.flatMap((e) => (e.sourceAttempt ? [e.sourceAttempt] : [])) } });
     for (const attempt of attempts) {
       const eventIds = events.filter((e) => e.type === "issued" && e.sourceAttempt?.equals(attempt._id)).map((e) => e._id.toString());
       const hash = eventIds.map((id) => recorded.get(id)).find(Boolean);
       if (!hash) continue; // not on the ledger yet
       if (hash !== computeEvidenceHash(attempt, walletId)) {
         problems += 1;
-        const template = await AssessmentTemplateModel.findById(attempt.template, { title: 1 }).lean();
+        const template = await AssessmentTemplateModel.findOne({ _id: attempt.template, school: attempt.school }, { title: 1 }).lean();
         lines.push(red(`  ✗ "${template?.title ?? attempt._id}" has changed since its coins were recorded`));
       }
     }

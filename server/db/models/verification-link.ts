@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { SKILL_KEYS, type SkillKey } from "../constants";
 import { Schema, Types, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { platformWide, tenantScoped } from "../plugins/tenant-scoped";
 
 // Verification codes look like "K7Q2-M9XD-4PLA": 12 random characters from an
 // alphabet without look-alikes (no I, O, 0 or 1), which is 60 random bits.
@@ -36,6 +37,8 @@ export function hashVerificationToken(code: string): string {
  */
 const verificationLinkSchema = new Schema(
   {
+    /** The school this record belongs to. Every query must name it (see plugins/tenant-scoped.ts). */
+    school: { type: Schema.Types.ObjectId, ref: "School", required: true, immutable: true },
     student: { type: Schema.Types.ObjectId, ref: "User", required: true },
     tokenHash: { type: String, required: true, unique: true, select: false },
     /** Note for the student, e.g. "Work experience application, Acme Labs". */
@@ -53,7 +56,9 @@ const verificationLinkSchema = new Schema(
   { timestamps: true },
 );
 
-verificationLinkSchema.index({ student: 1, createdAt: -1 });
+verificationLinkSchema.index({ school: 1, student: 1, createdAt: -1 });
+
+tenantScoped(verificationLinkSchema, { name: "VerificationLink" });
 
 export type VerificationLink = InferSchemaType<typeof verificationLinkSchema>;
 export type VerificationLinkDocument = HydratedDocumentFromSchema<typeof verificationLinkSchema>;
@@ -64,6 +69,7 @@ export const VerificationLinkModel = model("VerificationLink", verificationLinkS
  * student once and is not stored.
  */
 export async function createVerificationLink(input: {
+  school: Types.ObjectId | string;
   student: Types.ObjectId | string;
   disclosedSkills: SkillKey[];
   includeAchievements?: boolean;
@@ -81,6 +87,7 @@ export async function createVerificationLink(input: {
  */
 export function resolveVerificationToken(code: string) {
   const now = new Date();
+  // Anyone with a code may check it, so codes are looked up across schools.
   return VerificationLinkModel.findOneAndUpdate(
     {
       tokenHash: hashVerificationToken(code),
@@ -88,6 +95,6 @@ export function resolveVerificationToken(code: string) {
       $or: [{ expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
     },
     { $inc: { viewCount: 1 }, $set: { lastViewedAt: now } },
-    { returnDocument: "after" },
+    { returnDocument: "after", ...platformWide("verification codes are checked across schools") },
   );
 }

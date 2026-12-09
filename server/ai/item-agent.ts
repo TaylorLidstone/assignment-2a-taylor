@@ -18,7 +18,8 @@ import { z } from "zod";
 import { SKILLS, SKILL_KEYS, skillLabel, type SkillKey } from "../db/constants";
 import { AssessmentItemModel } from "../db/models";
 import { flawedCopy, offlineVerdict, OFFLINE_POOL, type PoolItem } from "./offline";
-import { addUsage, AiError, aiModel, checkStop, claudeClient, fallbackFor, OFFLINE_MODEL, similarity, type Usage } from "./provider";
+import { addUsage, AiError, aiModel, checkStop, claudeClient, fallbackFor, modelFor, OFFLINE_MODEL, similarity, type Usage } from "./provider";
+import { AllowanceExhaustedError } from "../billing/metering";
 
 export const PROMPT_VERSION = "item-agent-v1";
 const MAX_TURNS = 16;
@@ -26,6 +27,8 @@ const MAX_TURNS = 16;
 export type ItemType = "multiple_choice" | "short_response";
 export type Target = { skill: SkillKey; complexity: number; count: number };
 export type ItemRequest = {
+  /** The school whose bank the questions go in (examples and duplicate checks come from it too). */
+  school: Types.ObjectId;
   subject: string;
   targets: Target[];
   types: ItemType | "mixed";
@@ -33,7 +36,9 @@ export type ItemRequest = {
   topic?: string | null;
 };
 export type Log = (actor: "author" | "validator" | "system", text: string) => Promise<void> | void;
-export type AgentResult = { queued: Types.ObjectId[]; drafts: Types.ObjectId[]; usage: Usage; model: string };
+export type AgentResult = { queued: Types.ObjectId[]; drafts: Types.ObjectId[]; usage: Usage; model: string; stoppedForAllowance?: boolean };
+
+const isAllowanceStop = (error: unknown) => error instanceof AllowanceExhaustedError;
 
 type Draft = {
   skill: SkillKey;
@@ -242,8 +247,8 @@ function itemsForReview(drafts: Draft[], request: ItemRequest) {
     .concat(`\n\nSubject: ${request.subject}. Year level: ${request.yearLevel ?? "7-12"}.`);
 }
 
-async function existingPrompts(subject: string) {
-  const items = await AssessmentItemModel.find({ status: { $ne: "retired" } }, { prompt: 1, subject: 1 }).lean();
+async function existingPrompts(school: Types.ObjectId, subject: string) {
+  const items = await AssessmentItemModel.find({ school, status: { $ne: "retired" } }, { prompt: 1, subject: 1 }).lean();
   return { all: items.map((i) => i.prompt), inSubject: items.filter((i) => i.subject === subject).map((i) => i.prompt) };
 }
 
@@ -252,6 +257,7 @@ async function save(draft: Draft, verdict: Verdict, request: ItemRequest, reques
     ? `Passed independent review: answer key checked, one best answer, ${verdict.skillAlignment} fit with ${skillLabel(draft.skill)}, complexity about ${verdict.complexityEstimate}.`
     : `Did not pass review: ${verdict.issues.join(" ")}${verdict.suggestedFix ? ` Suggested fix: ${verdict.suggestedFix}` : ""}`;
   const item = await AssessmentItemModel.create({
+    school: request.school,
     subject: request.subject,
     skill: draft.skill,
     complexity: draft.complexity,
@@ -279,8 +285,7 @@ async function save(draft: Draft, verdict: Verdict, request: ItemRequest, reques
 
 // ------------------------------------------------------------- Claude
 
-async function authorLoop(client: ClaudeClient, firstMessage: string, request: ItemRequest, remaining: Target[], bank: { all: string[]; inSubject: string[] }, log: Log, usage: Usage): Promise<Draft[]> {
-  const drafts: Draft[] = [];
+async function authorLoop(client: ClaudeClient, firstMessage: string, request: ItemRequest, remaining: Target[], bank: { all: string[]; inSubject: string[] }, log: Log, usage: Usage, drafts: Draft[] = []): Promise<Draft[]> {
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: firstMessage }];
   const left = () => remaining.reduce((t, r) => t + r.count, 0);
   let nudges = 0;
@@ -316,8 +321,8 @@ async function authorLoop(client: ClaudeClient, firstMessage: string, request: I
       if (call.name === "search_item_bank") {
         const skill = input.skill as SkillKey;
         const complexity = Number(input.complexity);
-        let examples = await AssessmentItemModel.find({ status: "approved", subject: request.subject, skill, complexity }).select("+answer").limit(3).lean();
-        if (examples.length === 0) examples = await AssessmentItemModel.find({ status: "approved", skill }).select("+answer").limit(3).lean();
+        let examples = await AssessmentItemModel.find({ school: request.school, status: "approved", subject: request.subject, skill, complexity }).select("+answer").limit(3).lean();
+        if (examples.length === 0) examples = await AssessmentItemModel.find({ school: request.school, status: "approved", skill }).select("+answer").limit(3).lean();
         await log("author", `Read ${examples.length} approved example${examples.length === 1 ? "" : "s"} from the bank (${skillLabel(skill)}, complexity ${complexity}).`);
         results.push({
           type: "tool_result",
@@ -365,7 +370,7 @@ async function authorLoop(client: ClaudeClient, firstMessage: string, request: I
 
 async function validate(client: ClaudeClient, drafts: Draft[], request: ItemRequest, log: Log, usage: Usage): Promise<Verdict[]> {
   await log("validator", `Independently reviewing ${drafts.length} question${drafts.length === 1 ? "" : "s"} (the reviewer doesn't see how they were written).`);
-  const model = process.env.AI_VALIDATOR_MODEL || aiModel();
+  const model = modelFor("item_validate");
   const response = await client.beta.messages.parse({
     model,
     max_tokens: 16000,
@@ -401,7 +406,7 @@ function poolToDraft(p: PoolItem): Draft {
 }
 
 async function offlineRun(request: ItemRequest, requestedBy: Types.ObjectId, log: Log): Promise<AgentResult> {
-  const bank = await existingPrompts(request.subject);
+  const bank = await existingPrompts(request.school, request.subject);
   const used = new Set(bank.all);
   const picks: PoolItem[] = [];
   for (const target of request.targets) {
@@ -449,7 +454,7 @@ export async function generateItems(opts: { request: ItemRequest; requestedBy: T
 
   const client = opts.client ?? claudeClient();
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
-  const bank = await existingPrompts(request.subject);
+  const bank = await existingPrompts(request.school, request.subject);
   const remaining = request.targets.map((t) => ({ ...t }));
   const brief = [
     `Write these questions for the subject "${request.subject}"${request.yearLevel ? `, Year ${request.yearLevel}` : ""}: ${describeTargets(remaining)}.`,
@@ -457,10 +462,31 @@ export async function generateItems(opts: { request: ItemRequest; requestedBy: T
     request.topic ? `Set them in this topic or context: ${request.topic}` : "",
   ].filter(Boolean).join("\n");
 
-  const drafts = await authorLoop(client, brief, request, remaining, bank, log, usage);
-  if (drafts.length === 0) throw new AiError("The AI didn't produce any questions. Try again, or change the request.");
+  // If the school's AI allowance runs out partway, keep what was already paid for.
+  let stoppedForAllowance = false;
+  const drafts: Draft[] = [];
+  try {
+    await authorLoop(client, brief, request, remaining, bank, log, usage, drafts);
+  } catch (error) {
+    if (!isAllowanceStop(error)) throw error;
+    stoppedForAllowance = true;
+  }
+  if (drafts.length === 0) {
+    throw new AiError(stoppedForAllowance ? "Your school's AI allowance ran out before any questions were written." : "The AI didn't produce any questions. Try again, or change the request.");
+  }
 
-  const verdicts = await validate(client, drafts, request, log, usage);
+  let verdicts: Verdict[];
+  try {
+    if (stoppedForAllowance) throw new AllowanceExhaustedError("AI allowance ran out");
+    verdicts = await validate(client, drafts, request, log, usage);
+  } catch (error) {
+    if (!isAllowanceStop(error)) throw error;
+    await log("system", "Your school's AI allowance ran out before the review. The drafts are kept for a teacher to check.");
+    const kept: Types.ObjectId[] = [];
+    const unreviewed: Verdict = { passed: false, answerKeyCorrect: false, singleBestAnswer: false, skillAlignment: "weak", complexityEstimate: 0, ageAppropriate: false, issues: ["The AI allowance ran out before the independent review."], suggestedFix: "" };
+    for (const draft of drafts) kept.push(await save(draft, unreviewed, request, requestedBy, aiModel()));
+    return { queued: [], drafts: kept, usage, model: aiModel(), stoppedForAllowance: true };
+  }
   for (const [i, v] of verdicts.entries()) {
     await log("validator", v.passed ? `Question ${i + 1} passed review.` : `Question ${i + 1} failed: ${v.issues.join(" ")}`);
   }
@@ -480,17 +506,27 @@ export async function generateItems(opts: { request: ItemRequest; requestedBy: T
       .map((i) => `${itemsForReview([drafts[i]], request).split("\n\nSubject:")[0].replace("Question 0", `Question ${i + 1}`)}\nReviewer's issues: ${verdicts[i].issues.join(" ")} ${verdicts[i].suggestedFix}`)
       .join("\n\n");
     const bankWithoutFailed = { all: bank.all.filter((p) => !failedIdx.some((i) => drafts[i].prompt === p)), inSubject: bank.inSubject };
-    const revised = await authorLoop(
-      client,
-      `These questions failed independent review. Write a corrected version of each that fixes every issue (same skill and complexity), and submit each with submit_item.\n\n${feedback}`,
-      request,
-      reviseTargets,
-      bankWithoutFailed,
-      log,
-      usage,
-    );
+    const revised: Draft[] = [];
+    let reVerdicts: Verdict[] = [];
+    try {
+      await authorLoop(
+        client,
+        `These questions failed independent review. Write a corrected version of each that fixes every issue (same skill and complexity), and submit each with submit_item.\n\n${feedback}`,
+        request,
+        reviseTargets,
+        bankWithoutFailed,
+        log,
+        usage,
+        revised,
+      );
+      if (revised.length) reVerdicts = await validate(client, revised, request, log, usage);
+    } catch (error) {
+      if (!isAllowanceStop(error)) throw error;
+      stoppedForAllowance = true;
+      revised.length = 0; // unreviewed revisions aren't used; the reviewed originals are kept
+      await log("system", "Your school's AI allowance ran out during the revisions. Questions that passed review are kept.");
+    }
     if (revised.length) {
-      const reVerdicts = await validate(client, revised, request, log, usage);
       // Match revisions back to the failed slots by skill and complexity.
       for (const [r, draft] of revised.entries()) {
         const slot = failedIdx.find((i) => finals[i] === drafts[i] && drafts[i].skill === draft.skill && drafts[i].complexity === draft.complexity);
@@ -508,5 +544,5 @@ export async function generateItems(opts: { request: ItemRequest; requestedBy: T
     const id = await save(draft, verdicts[i], request, requestedBy, aiModel());
     (verdicts[i].passed ? queued : kept).push(id);
   }
-  return { queued, drafts: kept, usage, model: aiModel() };
+  return { queued, drafts: kept, usage, model: aiModel(), stoppedForAllowance };
 }

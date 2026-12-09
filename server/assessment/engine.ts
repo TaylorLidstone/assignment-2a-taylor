@@ -48,13 +48,13 @@ export function shuffle<T>(items: readonly T[], random: () => number): T[] {
 export type PaperQuestion = { item: Types.ObjectId; skill: SkillKey; complexity: number; maxPoints: number };
 
 /** How many approved items each blueprint row can draw from. */
-export async function blueprintAvailability(template: Pick<AssessmentTemplateDocument, "subject" | "blueprint">) {
+export async function blueprintAvailability(template: Pick<AssessmentTemplateDocument, "school" | "subject" | "blueprint">) {
   return Promise.all(
     template.blueprint.map(async (row) => ({
       skill: row.skill,
       complexity: row.complexity,
       count: row.count,
-      available: await AssessmentItemModel.countDocuments({ status: "approved", subject: template.subject, skill: row.skill, complexity: row.complexity }),
+      available: await AssessmentItemModel.countDocuments({ school: template.school, status: "approved", subject: template.subject, skill: row.skill, complexity: row.complexity }),
     })),
   );
 }
@@ -68,7 +68,7 @@ export async function buildPaper(template: AssessmentTemplateDocument, seed: str
   const chosen: PaperQuestion[] = [];
   for (const [index, row] of template.blueprint.entries()) {
     const pool = await AssessmentItemModel.find(
-      { status: "approved", subject: template.subject, skill: row.skill, complexity: row.complexity },
+      { school: template.school, status: "approved", subject: template.subject, skill: row.skill, complexity: row.complexity },
       { _id: 1, points: 1, skill: 1, complexity: 1 },
     )
       .sort({ _id: 1 }) // a stable order, so the seed alone decides the draw
@@ -105,7 +105,7 @@ export const COINS_PER_POINT = 10;
  * now has a mark.
  */
 export async function autoMark(attempt: AssessmentAttemptDocument): Promise<boolean> {
-  const items = await AssessmentItemModel.find({ _id: { $in: attempt.questions.map((q) => q.item) } }).select("+answer").lean();
+  const items = await AssessmentItemModel.find({ school: attempt.school, _id: { $in: attempt.questions.map((q) => q.item) } }).select("+answer").lean();
   const byId = new Map(items.map((i) => [i._id.toString(), i]));
   for (const question of attempt.questions) {
     const item = byId.get(question.item.toString());

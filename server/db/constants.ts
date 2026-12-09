@@ -19,8 +19,17 @@ export function skillLabel(key: SkillKey): string {
   return SKILLS.find((skill) => skill.key === key)?.label ?? key;
 }
 
-export const USER_ROLES = ["student", "teacher", "admin"] as const;
+/**
+ * school_admin runs one school. platform_admin is Kanavoogle staff: runs the
+ * whole app across every school, and can act as any school's admin.
+ */
+export const USER_ROLES = ["student", "teacher", "school_admin", "platform_admin"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
+/** Roles that belong to a school (everyone except Kanavoogle staff). */
+export const SCHOOL_ROLES = ["student", "teacher", "school_admin"] as const;
+
+export const SCHOOL_STATUSES = ["setup", "trial", "active", "suspended", "closed"] as const;
+export type SchoolStatus = (typeof SCHOOL_STATUSES)[number];
 
 export const USER_STATUSES = ["active", "deactivated"] as const;
 
@@ -30,7 +39,7 @@ export type DifficultyLevel = (typeof DIFFICULTY_LEVELS)[number];
 export const TEMPLATE_STATUSES = ["draft", "published", "archived"] as const;
 
 export const ITEM_TYPES = ["multiple_choice", "short_response"] as const;
-export const ITEM_SOURCES = ["teacher", "ai"] as const;
+export const ITEM_SOURCES = ["teacher", "ai", "starter"] as const;
 /**
  * Item bank lifecycle. AI-drafted items go draft -> pending_review once the
  * AI has validated them. Only an educator can move an item to approved, and
@@ -51,5 +60,6 @@ export const LEDGER_STATUSES = ["pending", "committed", "failed"] as const;
 export const CONSENT_SCOPES = ["individual_results", "wallet"] as const;
 export type ConsentScope = (typeof CONSENT_SCOPES)[number];
 
-export const AUDIT_ACTOR_ROLES = [...USER_ROLES, "anonymous", "system"] as const;
+// "admin" is the single-school role before multi-school; old audit entries keep it.
+export const AUDIT_ACTOR_ROLES = [...USER_ROLES, "admin", "anonymous", "system"] as const;
 export const AUDIT_STATUSES = ["success", "warning", "denied", "failure"] as const;

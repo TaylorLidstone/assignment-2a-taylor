@@ -1,9 +1,12 @@
 import { AchievementModel } from "./achievement";
 import { AiJobModel } from "./ai-job";
+import { AiUsageModel, AiUsageMonthlyModel, CreditTopUpModel, PlanModel, PlatformSettingsModel } from "./billing";
+import { SchoolInviteModel } from "./school-invite";
+import { StarterItemModel } from "./starter-item";
 import { AssessmentAttemptModel } from "./assessment-attempt";
 import { AssessmentItemModel } from "./assessment-item";
 import { AssessmentTemplateModel } from "./assessment-template";
-import { AuditLogModel } from "./audit-log";
+import { AuditCheckpointModel, AuditLogModel } from "./audit-log";
 import { ClassGroupModel } from "./class-group";
 import { ConsentModel } from "./consent";
 import { SchoolModel } from "./school";
@@ -15,6 +18,9 @@ import { WalletEventModel } from "./wallet-event";
 
 export * from "./achievement";
 export * from "./ai-job";
+export * from "./billing";
+export * from "./school-invite";
+export * from "./starter-item";
 export * from "./assessment-attempt";
 export * from "./assessment-item";
 export * from "./assessment-template";
@@ -44,4 +50,12 @@ export const allModels = [
   SchoolModel,
   SessionModel,
   AiJobModel,
+  AuditCheckpointModel,
+  PlanModel,
+  AiUsageModel,
+  AiUsageMonthlyModel,
+  CreditTopUpModel,
+  PlatformSettingsModel,
+  SchoolInviteModel,
+  StarterItemModel,
 ] as const;

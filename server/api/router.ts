@@ -1,6 +1,6 @@
 import { Router, type ErrorRequestHandler, type RequestHandler } from "express";
 import { connectToDatabase } from "../db/connect";
-import { loadSession } from "../auth/session";
+import { loadSession, resolveTenant } from "../auth/session";
 import { adminRoutes } from "./admin";
 import { aiRoutes } from "./ai";
 import { assessmentRoutes } from "./assessments";
@@ -8,6 +8,8 @@ import { authRoutes } from "./auth";
 import { signupRoutes } from "./signup";
 import { ApiError } from "./data";
 import { ledgerRoutes } from "./ledger";
+import { platformRoutes } from "./platform";
+import { starterRoutes } from "./starter";
 import { healthRoutes, publicRoutes } from "./public";
 import { studentRoutes } from "./students";
 import { teacherRoutes } from "./teacher";
@@ -40,6 +42,7 @@ const requireAppHeader: RequestHandler = (req, _res, next) => {
 };
 apiRouter.use(requireAppHeader);
 apiRouter.use(loadSession);
+apiRouter.use(resolveTenant);
 
 apiRouter.use(authRoutes);
 apiRouter.use(signupRoutes);
@@ -51,6 +54,8 @@ apiRouter.use(aiRoutes);
 apiRouter.use(assessmentRoutes);
 apiRouter.use(adminRoutes);
 apiRouter.use(ledgerRoutes);
+apiRouter.use(platformRoutes);
+apiRouter.use(starterRoutes);
 
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "not_found", message: "No such API route" });

@@ -13,7 +13,6 @@ import {
   UserModel,
   WalletEventModel,
   appendAuditLog,
-  currentSchool,
   hasConsent,
   walletBalances,
 } from "../db/models";
@@ -40,22 +39,25 @@ import {
   skillLevel,
 } from "./format";
 
+import { here } from "../tenancy/here";
+import { schoolOf } from "../tenancy/scope";
+
 export const studentRoutes = Router();
 
 /** Student Dashboard */
 studentRoutes.get("/me/dashboard", requireAuth(), requireRole("student"), async (req, res) => {
   const student = currentUser(req);
   const released = await releasedAttempts(student._id);
-  const inProgress = await AssessmentAttemptModel.find({ student: student._id, status: "in_progress" });
-  const classes = await ClassGroupModel.find({ students: student._id, archived: false }, { _id: 1 }).lean();
-  const assigned = await AssessmentTemplateModel.find({
+  const inProgress = await AssessmentAttemptModel.find({ school: here(), student: student._id, status: "in_progress" });
+  const classes = await ClassGroupModel.find({ school: here(), students: student._id, archived: false }, { _id: 1 }).lean();
+  const assigned = await AssessmentTemplateModel.find({ school: here(), 
     status: "published",
     "assignments.classGroup": { $in: classes.map((c) => c._id) },
   });
   const templates = await templateLookup([...released, ...inProgress].map((a) => a.template));
   const totals = skillTotals(released);
   const trends = skillTrends(released);
-  const coins = new Map((await walletBalances(student._id)).map((b) => [b.skill, b.coins]));
+  const coins = new Map((await walletBalances(student._id, here())).map((b) => [b.skill, b.coins]));
   const dueDate = (templateId: string) =>
     assigned.find((t) => t._id.toString() === templateId)?.assignments.find((a) => classes.some((c) => c._id.equals(a.classGroup)))?.dueAt;
 
@@ -89,13 +91,13 @@ studentRoutes.get("/me/dashboard", requireAuth(), requireRole("student"), async 
   res.json({
     student: {
       firstName: student.firstName,
-      subtitle: [formatLongDay(new Date()), student.yearLevel ? `Grade ${student.yearLevel}` : null, (await currentSchool())?.name].filter(Boolean).join(" · "),
+      subtitle: [formatLongDay(new Date()), student.yearLevel ? `Grade ${student.yearLevel}` : null, (await schoolOf(req)).name].filter(Boolean).join(" · "),
     },
     stats: {
       active: activeAssessments.length,
       completed: released.length,
       averageScore: average(released.map((a) => a.result!.percent)),
-      badges: await AchievementModel.countDocuments({ student: student._id }),
+      badges: await AchievementModel.countDocuments({ school: here(), student: student._id }),
     },
     skills: SKILLS.map((skill) => ({
       key: skill.key,
@@ -123,9 +125,9 @@ studentRoutes.get("/me/wallet", requireAuth(), requireRole("student"), async (re
   const student = currentUser(req);
   const released = await releasedAttempts(student._id);
   const totals = skillTotals(released);
-  const coins = new Map((await walletBalances(student._id)).map((b) => [b.skill, b.coins]));
-  const events = await WalletEventModel.find({ student: student._id }).sort({ createdAt: 1 }).lean();
-  const achievements = await AchievementModel.find({ student: student._id }).sort({ awardedAt: -1 }).lean();
+  const coins = new Map((await walletBalances(student._id, here())).map((b) => [b.skill, b.coins]));
+  const events = await WalletEventModel.find({ school: here(), student: student._id }).sort({ createdAt: 1 }).lean();
+  const achievements = await AchievementModel.find({ school: here(), student: student._id }).sort({ awardedAt: -1 }).lean();
 
   // Coins held at the end of each month, for the bar chart.
   const monthly = new Map<string, number>();
@@ -177,11 +179,11 @@ studentRoutes.get("/me/wallet", requireAuth(), requireRole("student"), async (re
 studentRoutes.get("/me/results/latest", requireAuth(), requireRole("student"), async (req, res) => {
   const student = currentUser(req);
   const requested = typeof req.query.attempt === "string" && Types.ObjectId.isValid(req.query.attempt) ? new Types.ObjectId(req.query.attempt) : null;
-  const attempt = await AssessmentAttemptModel.findOne({ student: student._id, status: "released", ...(requested ? { _id: requested } : {}) }).sort({ releasedAt: -1 });
+  const attempt = await AssessmentAttemptModel.findOne({ school: here(), student: student._id, status: "released", ...(requested ? { _id: requested } : {}) }).sort({ releasedAt: -1 });
   if (!attempt?.result) throw new ApiError(404, "no_results", "You don't have any released results yet. They appear here once your teacher releases them.");
-  const template = await AssessmentTemplateModel.findById(attempt.template);
-  const classmates = await AssessmentAttemptModel.find({ template: attempt.template, status: "released" }, { result: 1 }).lean();
-  const history = await AssessmentAttemptModel.find({ student: student._id, status: "released" }, { template: 1, releasedAt: 1 }).sort({ releasedAt: -1 }).lean();
+  const template = await AssessmentTemplateModel.findOne({ _id: attempt.template, school: here() });
+  const classmates = await AssessmentAttemptModel.find({ school: here(), template: attempt.template, status: "released" }, { result: 1 }).lean();
+  const history = await AssessmentAttemptModel.find({ school: here(), student: student._id, status: "released" }, { template: 1, releasedAt: 1 }).sort({ releasedAt: -1 }).lean();
   const historyTemplates = await templateLookup(history.map((a) => a.template));
   const minutes = attempt.submittedAt ? Math.round((attempt.submittedAt.getTime() - attempt.startedAt.getTime()) / 60_000) : 0;
 
@@ -226,14 +228,14 @@ studentRoutes.get("/me/results/latest", requireAuth(), requireRole("student"), a
  * can see every student (oversight). Every view, allowed or not, is written
  * to the audit log, which the student can see.
  */
-studentRoutes.get("/students/:walletId/profile", requireAuth(), requireRole("teacher", "admin"), async (req, res) => {
+studentRoutes.get("/students/:walletId/profile", requireAuth(), requireRole("teacher", "school_admin"), async (req, res) => {
   const student = await findStudent(String(req.params.walletId));
   const viewer = currentUser(req);
   const name = `${student.firstName} ${student.lastName}`;
   let denied: string | null = null;
   if (viewer.role === "teacher") {
     if (!(await teachesStudent(viewer._id, student._id))) denied = "not in your classes";
-    else if (!(await hasConsent(student._id, viewer._id, "individual_results"))) denied = "no consent";
+    else if (!(await hasConsent(here(), student._id, viewer._id, "individual_results"))) denied = "no consent";
   }
   await appendAuditLog({
     actor: viewer._id,
@@ -249,19 +251,19 @@ studentRoutes.get("/students/:walletId/profile", requireAuth(), requireRole("tea
   if (denied) throw new ApiError(403, "consent_required", `${name} hasn't given consent for teachers to see their individual results.`);
 
   const released = await releasedAttempts(student._id);
-  const all = await AssessmentAttemptModel.find({ student: student._id }).sort({ startedAt: -1 });
+  const all = await AssessmentAttemptModel.find({ school: here(), student: student._id }).sort({ startedAt: -1 });
   const templates = await templateLookup(all.map((a) => a.template));
   const totals = skillTotals(released);
-  const classes = await ClassGroupModel.find({ students: student._id, ...(viewer.role === "teacher" ? { teachers: viewer._id } : {}) }).lean();
+  const classes = await ClassGroupModel.find({ school: here(), students: student._id, ...(viewer.role === "teacher" ? { teachers: viewer._id } : {}) }).lean();
   const classmates = [...new Set(classes.flatMap((c) => c.students.map(String)))];
   const classAverages = await groupSkillAverages(classmates);
   const assessed = SKILLS.filter((s) => totals[s.key].assessed);
   const ranked = [...assessed].sort((a, b) => totals[b.key].percent - totals[a.key].percent);
   const overall = average(released.map((a) => a.result!.percent));
   const previous = average(released.slice(0, -1).map((a) => a.result!.percent));
-  const notes = await TeacherNoteModel.find({ student: student._id }).sort({ createdAt: -1 }).lean();
+  const notes = await TeacherNoteModel.find({ school: here(), student: student._id }).sort({ createdAt: -1 }).lean();
   const authors = new Map(
-    (await UserModel.find({ _id: { $in: notes.map((n) => n.author) } }, { firstName: 1, lastName: 1 }).lean()).map((u) => [
+    (await UserModel.find({ school: here(), _id: { $in: notes.map((n) => n.author) } }, { firstName: 1, lastName: 1 }).lean()).map((u) => [
       u._id.toString(),
       `${u.firstName} ${u.lastName}`,
     ]),
@@ -302,16 +304,16 @@ studentRoutes.get("/students/:walletId/profile", requireAuth(), requireRole("tea
 });
 
 /** POST /api/students/:walletId/notes { body }: a teacher's note (needs the same access as viewing). */
-studentRoutes.post("/students/:walletId/notes", requireAuth(), requireRole("teacher", "admin"), async (req, res) => {
+studentRoutes.post("/students/:walletId/notes", requireAuth(), requireRole("teacher", "school_admin"), async (req, res) => {
   const student = await findStudent(String(req.params.walletId));
   const viewer = currentUser(req);
   if (viewer.role === "teacher") {
     if (!(await teachesStudent(viewer._id, student._id))) throw new ApiError(403, "forbidden", "This student isn't in any of your classes.");
-    if (!(await hasConsent(student._id, viewer._id, "individual_results"))) throw new ApiError(403, "consent_required", "This student hasn't given you consent.");
+    if (!(await hasConsent(here(), student._id, viewer._id, "individual_results"))) throw new ApiError(403, "consent_required", "This student hasn't given you consent.");
   }
   const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
   if (!body) throw new ApiError(400, "empty_note", "Write a note first");
-  await TeacherNoteModel.create({ student: student._id, author: viewer._id, body: body.slice(0, 2000) });
+  await TeacherNoteModel.create({ school: here(), student: student._id, author: viewer._id, body: body.slice(0, 2000) });
   await appendAuditLog({
     actor: viewer._id,
     actorRole: viewer.role,

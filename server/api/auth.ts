@@ -1,19 +1,22 @@
 // Sign-in, sign-out, password change and 2FA (required for teachers and admins).
 import { Router, type Request } from "express";
 import QRCode from "qrcode";
-import { UserModel, appendAuditLog, currentSchool, type UserDocument } from "../db/models";
+import { SchoolModel, UserModel, appendAuditLog, type UserDocument } from "../db/models";
 import { rateLimit } from "../auth/rate-limit";
 import { currentUser, endAllSessions, endSession, isSampleUser, requireAuth, sampleModeEnabled, setupRequired, startSession } from "../auth/session";
 import { hashPassword, verifyPassword } from "../security/password";
 import { decryptSecret, encryptSecret } from "../security/secrets";
 import { generateTotpSecret, totpUri, verifyTotp } from "../security/totp";
 import { ApiError } from "./data";
+import { platformWide } from "../db/plugins/tenant-scoped";
 
 export const authRoutes = Router();
 
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
 const MIN_PASSWORD_LENGTH = 10;
+/** Users act on their own account by id, whichever school it is in (Kanavoogle staff have none). */
+const OWN = platformWide("the signed-in user's own account");
 
 /** What the browser is told about the signed-in user. */
 export function publicUser(user: UserDocument) {
@@ -23,6 +26,7 @@ export function publicUser(user: UserDocument) {
     firstName: user.firstName,
     lastName: user.lastName,
     role: user.role,
+    schoolId: user.school ? user.school.toString() : null,
     walletId: user.walletId ?? null,
     yearLevel: user.yearLevel ?? null,
     twoFactorEnabled: Boolean(user.twoFactor?.enabled),
@@ -35,6 +39,7 @@ export function publicUser(user: UserDocument) {
 
 function audit(req: Request, user: UserDocument | null, action: string, status: "success" | "failure" | "warning", details: Record<string, unknown> = {}) {
   return appendAuditLog({
+    school: user?.school ?? null,
     actor: user?._id ?? null,
     actorRole: user ? user.role : "anonymous",
     action,
@@ -67,7 +72,7 @@ authRoutes.post(
   async (req, res) => {
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const user = email ? await UserModel.findOne({ email }).select("+passwordHash") : null;
+  const user = email ? await UserModel.findOne({ email }).select("+passwordHash").setOptions({ platformWide: "sign-in by email" }) : null;
 
   if (user?.lockedUntil && user.lockedUntil > new Date()) {
     const minutes = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
@@ -83,8 +88,7 @@ authRoutes.post(
         { _id: user._id },
         failed >= MAX_FAILED_LOGINS
           ? { $set: { failedLogins: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } }
-          : { $set: { failedLogins: failed } },
-      );
+          : { $set: { failedLogins: failed } }, OWN);
     }
     await audit(req, user, "auth.login", "failure", { reason: user ? "wrong password" : "unknown email" });
     throw new ApiError(401, "invalid_credentials", "Email or password is incorrect");
@@ -97,12 +101,16 @@ authRoutes.post(
     await audit(req, user, "auth.login", "failure", { reason: "account deactivated" });
     throw new ApiError(403, "account_deactivated", "This account has been deactivated. Contact your school administrator.");
   }
+  if (user.school && (await SchoolModel.findById(user.school))?.status === "closed") {
+    await audit(req, user, "auth.login", "failure", { reason: "school closed" });
+    throw new ApiError(403, "school_closed", "Your school's account has closed. Contact Kanavoogle if this is a mistake.");
+  }
 
-  await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: 0 }, $unset: { lockedUntil: "" } });
+  await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: 0 }, $unset: { lockedUntil: "" } }, OWN);
   const needsCode = Boolean(user.twoFactor?.enabled) && !isSampleUser(user);
   await startSession(req, res, user, needsCode);
   if (!needsCode) {
-    await UserModel.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
+    await UserModel.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } }, OWN);
     await audit(req, user, "auth.login", "success");
   }
   res.json({ twoFactorRequired: needsCode, user: needsCode ? null : publicUser(user) });
@@ -113,17 +121,17 @@ authRoutes.post(
 authRoutes.post("/auth/2fa/verify", rateLimit("2fa", 600, 10 * 60_000), async (req, res) => {
   const auth = req.auth;
   if (!auth?.session.pendingTwoFactor) throw new ApiError(400, "no_pending_login", "Sign in with your password first");
-  const user = await UserModel.findById(auth.user._id).select("+twoFactor.secret +twoFactor.lastUsedStep");
+  const user = await UserModel.findById(auth.user._id, null, OWN).select("+twoFactor.secret +twoFactor.lastUsedStep");
   if (!user?.twoFactor?.secret) throw new ApiError(400, "two_factor_not_set_up", "2FA isn't set up for this account");
 
   const step = verifyTotp(decryptSecret(user.twoFactor.secret), String(req.body?.code ?? "").trim());
   if (step === null || step <= (user.twoFactor.lastUsedStep ?? -1)) {
     const failed = (user.failedLogins ?? 0) + 1;
     if (failed >= MAX_FAILED_LOGINS) {
-      await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } });
+      await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } }, OWN);
       await endSession(req, res);
     } else {
-      await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: failed } });
+      await UserModel.updateOne({ _id: user._id }, { $set: { failedLogins: failed } }, OWN);
     }
     await audit(req, user, "auth.2fa", "failure");
     throw new ApiError(401, "invalid_code", "That code isn't right. Check your authenticator app and try again.");
@@ -131,8 +139,7 @@ authRoutes.post("/auth/2fa/verify", rateLimit("2fa", 600, 10 * 60_000), async (r
 
   await UserModel.updateOne(
     { _id: user._id },
-    { $set: { "twoFactor.lastUsedStep": step, failedLogins: 0, lastLoginAt: new Date() } },
-  );
+    { $set: { "twoFactor.lastUsedStep": step, failedLogins: 0, lastLoginAt: new Date() } }, OWN);
   await startSession(req, res, user, false); // new token after the second factor
   await audit(req, user, "auth.login", "success", { method: "password + 2FA" });
   res.json({ user: publicUser(user) });
@@ -147,13 +154,19 @@ authRoutes.post("/auth/logout", async (req, res) => {
 
 /** GET /api/auth/me: who is signed in (401 if nobody). */
 authRoutes.get("/auth/me", requireAuth({ allowSetup: true }), async (req, res) => {
-  const school = await currentSchool();
-  res.json({ user: publicUser(currentUser(req)), school: school ? { name: school.name, shortName: school.shortName ?? null } : null });
+  const school = req.tenant?.school;
+  res.json({
+    user: publicUser(currentUser(req)),
+    school: school
+      ? { id: school._id.toString(), name: school.name, shortName: school.shortName ?? null, status: school.status, readOnly: Boolean(req.tenant?.readOnly) }
+      : null,
+    acting: Boolean(req.tenant?.acting),
+  });
 });
 
 /** POST /api/auth/password { currentPassword, newPassword } */
 authRoutes.post("/auth/password", requireAuth({ allowSetup: true }), async (req, res) => {
-  const user = await UserModel.findById(currentUser(req)._id).select("+passwordHash");
+  const user = await UserModel.findById(currentUser(req)._id, null, OWN).select("+passwordHash");
   if (!user) throw new ApiError(401, "unauthenticated", "Please sign in");
   const next = checkPasswordStrength(req.body?.newPassword);
   if (!(await verifyPassword(String(req.body?.currentPassword ?? ""), user.passwordHash))) {
@@ -175,15 +188,16 @@ authRoutes.post("/auth/2fa/setup", requireAuth({ allowSetup: true }), async (req
   const user = currentUser(req);
   if (user.twoFactor?.enabled) throw new ApiError(409, "already_enabled", "2FA is already on. An administrator can reset it.");
   const secret = generateTotpSecret();
-  await UserModel.updateOne({ _id: user._id }, { $set: { "twoFactor.pendingSecret": encryptSecret(secret) } });
-  const school = await currentSchool();
-  const uri = totpUri(secret, user.email, school?.shortName || school?.name || "Digital Skills Wallet");
+  await UserModel.updateOne({ _id: user._id }, { $set: { "twoFactor.pendingSecret": encryptSecret(secret) } }, OWN);
+  // The label in the authenticator app: the user's school, or Kanavoogle for Kanavoogle staff.
+  const school = user.role === "platform_admin" ? null : req.tenant?.school;
+  const uri = totpUri(secret, user.email, school?.shortName || school?.name || "Kanavoogle");
   res.json({ secret, uri, qrCode: await QRCode.toDataURL(uri, { margin: 1, width: 220 }) });
 });
 
 /** POST /api/auth/2fa/enable { code }: confirms the new secret. */
 authRoutes.post("/auth/2fa/enable", requireAuth({ allowSetup: true }), rateLimit("2fa-enable", 600, 10 * 60_000), async (req, res) => {
-  const user = await UserModel.findById(currentUser(req)._id).select("+twoFactor.pendingSecret");
+  const user = await UserModel.findById(currentUser(req)._id, null, OWN).select("+twoFactor.pendingSecret");
   if (!user?.twoFactor?.pendingSecret) throw new ApiError(400, "no_pending_setup", "Start 2FA setup first");
   const pending = decryptSecret(user.twoFactor.pendingSecret);
   const step = verifyTotp(pending, String(req.body?.code ?? "").trim());
@@ -193,8 +207,7 @@ authRoutes.post("/auth/2fa/enable", requireAuth({ allowSetup: true }), rateLimit
     {
       $set: { "twoFactor.enabled": true, "twoFactor.secret": encryptSecret(pending), "twoFactor.lastUsedStep": step, "twoFactor.enrolledAt": new Date() },
       $unset: { "twoFactor.pendingSecret": "" },
-    },
-  );
+    }, OWN);
   await audit(req, user, "auth.2fa.enable", "success");
-  res.json({ user: publicUser((await UserModel.findById(user._id))!) });
+  res.json({ user: publicUser((await UserModel.findById(user._id, null, OWN))!) });
 });

@@ -14,6 +14,7 @@ import { apiErrorHandler, apiRouter } from "./api/router";
 import { startLedgerRetryLoop } from "./assessment/coins";
 import { assertSecretsConfigured } from "./security/secrets";
 import { announceSetupCodeIfNeeded } from "./api/signup";
+import { needsMultiSchoolMigration } from "./scripts/migrate-multi-school";
 
 assertSecretsConfigured(); // fail fast in production if APP_SECRET is missing
 
@@ -69,6 +70,11 @@ app.listen(port, (error?: Error) => {
   connectToDatabase().then(
     async () => {
       console.log("Connected to MongoDB");
+      if (await needsMultiSchoolMigration()) {
+        console.error("\nThis database is from the single-school version of the app.");
+        console.error("Back it up, then run: pnpm db:migrate-multi-school --yes\n");
+        process.exit(1);
+      }
       await announceSetupCodeIfNeeded().catch(() => undefined);
       // Production doesn't auto-build indexes on every query; create any that
       // are missing (unique indexes enforce rules such as one account per email).

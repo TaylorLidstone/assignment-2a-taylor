@@ -6,6 +6,7 @@ import {
   type SkillKey,
 } from "../constants";
 import { Schema, Types, model, type HydratedDocumentFromSchema, type InferSchemaType } from "../mongoose";
+import { tenantScoped } from "../plugins/tenant-scoped";
 
 /** A question as served in this attempt, fixed when the attempt starts. */
 const questionSchema = new Schema(
@@ -54,6 +55,7 @@ const resultSchema = new Schema(
   { _id: false },
 );
 
+
 export type SkillSummaryRow = {
   skill: SkillKey;
   score: number;
@@ -68,6 +70,8 @@ export type SkillSummaryRow = {
  */
 const assessmentAttemptSchema = new Schema(
   {
+    /** The school this record belongs to. Every query must name it (see plugins/tenant-scoped.ts). */
+    school: { type: Schema.Types.ObjectId, ref: "School", required: true, immutable: true },
     template: { type: Schema.Types.ObjectId, ref: "AssessmentTemplate", required: true },
     student: { type: Schema.Types.ObjectId, ref: "User", required: true },
     classGroup: { type: Schema.Types.ObjectId, ref: "ClassGroup" },
@@ -96,9 +100,11 @@ assessmentAttemptSchema.index(
   { student: 1, template: 1 },
   { unique: true, partialFilterExpression: { status: "in_progress" } },
 );
-assessmentAttemptSchema.index({ student: 1, status: 1, releasedAt: -1 }); // student dashboard
-assessmentAttemptSchema.index({ classGroup: 1, status: 1 }); // class results
-assessmentAttemptSchema.index({ template: 1, status: 1 }); // completion rates
+assessmentAttemptSchema.index({ school: 1, student: 1, status: 1, releasedAt: -1 }); // student dashboard
+assessmentAttemptSchema.index({ school: 1, classGroup: 1, status: 1 }); // class results
+assessmentAttemptSchema.index({ school: 1, template: 1, status: 1 }); // completion rates
+
+tenantScoped(assessmentAttemptSchema, { name: "AssessmentAttempt" });
 
 export type AssessmentAttempt = InferSchemaType<typeof assessmentAttemptSchema>;
 export type AssessmentAttemptDocument = HydratedDocumentFromSchema<typeof assessmentAttemptSchema>;
@@ -110,13 +116,14 @@ type IdLike = Types.ObjectId | string;
  * Per-skill totals across released attempts. Filter by student for a skills
  * profile, by classGroup for class averages, or by template.
  */
-export function skillSummary(filter: { student?: IdLike; classGroup?: IdLike; template?: IdLike }) {
+export function skillSummary(filter: { school: IdLike; student?: IdLike; classGroup?: IdLike; template?: IdLike }) {
   const match: Record<string, unknown> = { status: "released" };
   for (const [key, value] of Object.entries(filter)) {
     if (value !== undefined) match[key] = new Types.ObjectId(String(value));
   }
+  // school first: the tenancy guard checks the first $match.
   return AssessmentAttemptModel.aggregate<SkillSummaryRow>([
-    { $match: match },
+    { $match: { school: match.school, ...match } },
     { $unwind: "$result.skillScores" },
     {
       $group: {

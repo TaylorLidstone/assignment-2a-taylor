@@ -11,9 +11,11 @@ import { connectToDatabase, disconnectFromDatabase } from "../db/connect";
 import { AssessmentItemModel } from "../db/models";
 import { generateItems, type ClaudeClient, type ItemRequest } from "../ai/item-agent";
 import { draftFeedback, suggestMarks } from "../ai/marking-agent";
-import { AiError, DEFAULT_MODEL, FALLBACK, fallbackFor } from "../ai/provider";
+import { AiError, DEFAULT_MARKING_MODEL, DEFAULT_MODEL, FALLBACK, fallbackFor } from "../ai/provider";
 
 const SUBJECT = "AI agent test (delete me)";
+/** A made-up school id: everything this test saves belongs to it. */
+const TEST_SCHOOL = new Types.ObjectId();
 let passed = 0;
 let failed = 0;
 function check(name: string, ok: unknown, detail?: unknown) {
@@ -76,14 +78,14 @@ const verdict = (index: number, ok: boolean, issues: string[] = []) => ({
 // ------------------------------------------------------------- tests
 
 await connectToDatabase();
-await AssessmentItemModel.deleteMany({ subject: SUBJECT });
+await AssessmentItemModel.deleteMany({ school: TEST_SCHOOL, subject: SUBJECT });
 const teacher = new Types.ObjectId();
 const steps: string[] = [];
 const log = (actor: string, text: string) => void steps.push(`${actor}: ${text}`);
 
 console.log("\nQuestion generator: author agent, validator agent and one revision");
 {
-  const request: ItemRequest = { subject: SUBJECT, targets: [{ skill: "critical-thinking", complexity: 2, count: 2 }, { skill: "creativity", complexity: 3, count: 1 }], types: "mixed", yearLevel: 9, topic: "the school fete" };
+  const request: ItemRequest = { school: TEST_SCHOOL, subject: SUBJECT, targets: [{ skill: "critical-thinking", complexity: 2, count: 2 }, { skill: "creativity", complexity: 3, count: 1 }], types: "mixed", yearLevel: 9, topic: "the school fete" };
   const thinking = { type: "thinking", thinking: "", signature: "sig-1" };
   const { client, calls } = scriptedClient(
     [
@@ -107,7 +109,7 @@ console.log("\nQuestion generator: author agent, validator agent and one revisio
   const parses = calls.filter((c) => c.kind === "parse");
 
   check("3 questions queued for review after one revision", result.queued.length === 3 && result.drafts.length === 0, result);
-  const saved = await AssessmentItemModel.find({ subject: SUBJECT }).select("+answer").lean();
+  const saved = await AssessmentItemModel.find({ school: TEST_SCHOOL, subject: SUBJECT }).select("+answer").lean();
   check("saved as pending_review, source ai, with the validator's result", saved.length === 3 && saved.every((i) => i.status === "pending_review" && i.source === "ai" && i.generation?.validation?.passed === true && i.generation?.model === DEFAULT_MODEL), saved.map((i) => [i.status, i.source, i.generation?.model]));
   check("the revised question replaced the one that failed", saved.some((i) => i.prompt.startsWith("Someone claims the fete")) && !saved.some((i) => i.prompt.startsWith("A stallholder")), saved.map((i) => i.prompt.slice(0, 30)));
   check("short-response question kept its model answer and guide", saved.some((i) => i.type === "short_response" && i.answer?.modelAnswer && i.answer?.rubric));
@@ -137,7 +139,7 @@ console.log("\nQuestion generator: author agent, validator agent and one revisio
 
 console.log("\nQuestion generator: a turn with no tool call, refusals and cut-off answers");
 {
-  const request: ItemRequest = { subject: SUBJECT, targets: [{ skill: "research", complexity: 1, count: 1 }], types: "multiple_choice" };
+  const request: ItemRequest = { school: TEST_SCHOOL, subject: SUBJECT, targets: [{ skill: "research", complexity: 1, count: 1 }], types: "multiple_choice" };
   const { client, calls } = scriptedClient(
     [turn([{ type: "text", text: "I'll write it now." }], "end_turn"), turn([toolUse("n1", "submit_item", mc("research", 1, "Which source is best for checking the date of a local council election?"))])],
     [{ parsed_output: { verdicts: [verdict(0, true)] }, stop_reason: "end_turn", stop_details: null, usage }],
@@ -162,13 +164,13 @@ console.log("\nFallback only for models that support it");
 {
   check("sent for the default model", fallbackFor(DEFAULT_MODEL) === FALLBACK);
   check("left out for a model without it (Haiku)", Object.keys(fallbackFor("claude-haiku-5-5")).length === 0);
-  const previous = process.env.AI_MODEL;
-  process.env.AI_MODEL = "claude-haiku-5-5";
+  const previous = process.env.AI_MARKING_MODEL;
+  process.env.AI_MARKING_MODEL = "claude-haiku-5-5";
   const { client, calls } = scriptedClient([], [{ parsed_output: { feedback: "Well done." }, stop_reason: "end_turn", stop_details: null, usage }]);
   await draftFeedback({ assessment: "Check-in", percent: 70, skills: [], questions: [] }, "claude", client);
   check("a Haiku request carries no fallbacks or betas", calls[0].params.model === "claude-haiku-5-5" && calls[0].params.fallbacks === undefined && calls[0].params.betas === undefined, calls[0].params);
-  if (previous === undefined) delete process.env.AI_MODEL;
-  else process.env.AI_MODEL = previous;
+  if (previous === undefined) delete process.env.AI_MARKING_MODEL;
+  else process.env.AI_MARKING_MODEL = previous;
 }
 
 console.log("\nMarking suggestions and feedback drafts");
@@ -187,6 +189,7 @@ console.log("\nMarking suggestions and feedback drafts");
   check("marks rounded to half marks and kept within the maximum", byId.q1.points === 2.5 && byId.q2.points === 2, marks);
   check("a blank answer gets 0 without being sent to the AI", byId.q3.points === 0 && !calls[0].params.messages[0].content.includes("q3"));
   check("marking: effort medium, structured output, fallback", calls[0].params.output_config.effort === "medium" && calls[0].params.output_config.format && calls[0].params.fallbacks === "default");
+  check("marking uses the marking model (Sonnet by default)", calls[0].params.model === DEFAULT_MARKING_MODEL && DEFAULT_MARKING_MODEL === "claude-sonnet-5-5", calls[0].params.model);
   const feedback = await draftFeedback({ assessment: "Check-in", percent: 72, skills: [{ skill: "Research", percent: 80 }], questions: [{ skill: "Research", prompt: "Give three checks.", answer: "Author and date.", points: 2, maxPoints: 3 }] }, "claude", client);
   check("feedback draft returned, trimmed", feedback === "You explained your checks clearly. Next, add a third.", feedback);
   check("feedback: effort low, room for the answer", calls[1].params.output_config.effort === "low" && calls[1].params.max_tokens >= 16000);
@@ -201,7 +204,7 @@ console.log("\nMarking suggestions and feedback drafts");
   check("a refused marking request → a plain-words error", error instanceof AiError, String(error));
 }
 
-await AssessmentItemModel.deleteMany({ subject: SUBJECT });
+await AssessmentItemModel.deleteMany({ school: TEST_SCHOOL, subject: SUBJECT });
 await disconnectFromDatabase();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;

@@ -1,15 +1,16 @@
-// Loads a starter question bank: 28 questions (four per skill) for the subject
-// "General Capabilities", suitable for Years 7 to 12. They arrive as
-// "pending review": a teacher must read and approve each one in the web app
-// (Question Bank screen) before it can appear on a paper.
+// Loads the Kanavoogle starter question set: 28 questions (four per skill) for
+// the subject "General Capabilities", suitable for Years 7 to 12. Schools
+// import them into their own bank (Question Bank → Import starter questions),
+// where a teacher must approve each one before it can appear on a paper.
+// Kanavoogle admins can edit the set under Kanavoogle → Starter questions.
 //
 //   pnpm db:starter-items
 //
-// Safe to run more than once: questions already in the bank are skipped.
+// Safe to run more than once: questions already in the set are skipped.
 import "./load-env";
 import type { SkillKey } from "../db/constants";
 import { connectToDatabase, disconnectFromDatabase } from "../db/connect";
-import { AssessmentItemModel, appendAuditLog } from "../db/models";
+import { StarterItemModel, appendAuditLog } from "../db/models";
 
 const SUBJECT = "General Capabilities";
 
@@ -61,8 +62,8 @@ async function main() {
   await connectToDatabase();
   let added = 0;
   for (const q of multipleChoice) {
-    if (await AssessmentItemModel.exists({ subject: SUBJECT, prompt: q.prompt })) continue;
-    await AssessmentItemModel.create({
+    if (await StarterItemModel.exists({ subject: SUBJECT, prompt: q.prompt })) continue;
+    await StarterItemModel.create({
       subject: SUBJECT,
       skill: q.skill,
       complexity: q.complexity,
@@ -71,14 +72,13 @@ async function main() {
       options: q.options.map((text, i) => ({ key: String.fromCharCode(65 + i), text })),
       answer: { correctOption: String.fromCharCode(65 + q.correct) },
       points: 1,
-      source: "teacher",
-      status: "pending_review",
+      published: true,
     });
     added += 1;
   }
   for (const q of shortResponse) {
-    if (await AssessmentItemModel.exists({ subject: SUBJECT, prompt: q.prompt })) continue;
-    await AssessmentItemModel.create({
+    if (await StarterItemModel.exists({ subject: SUBJECT, prompt: q.prompt })) continue;
+    await StarterItemModel.create({
       subject: SUBJECT,
       skill: q.skill,
       complexity: q.complexity,
@@ -86,14 +86,13 @@ async function main() {
       prompt: q.prompt,
       answer: { modelAnswer: q.modelAnswer, rubric: q.rubric },
       points: q.points,
-      source: "teacher",
-      status: "pending_review",
+      published: true,
     });
     added += 1;
   }
-  if (added) await appendAuditLog({ actorRole: "system", action: "item.import", status: "success", details: { label: `Starter question bank loaded (${added} questions)` } });
-  console.log(`Added ${added} questions to "${SUBJECT}" (${multipleChoice.length + shortResponse.length - added} were already there).`);
-  console.log("A teacher must approve them on the Question Bank screen before they can be used.");
+  if (added) await appendAuditLog({ school: null, actorRole: "system", action: "item.import", status: "success", details: { label: `Starter question set loaded (${added} questions)` } });
+  console.log(`Added ${added} questions to the starter set, "${SUBJECT}" (${multipleChoice.length + shortResponse.length - added} were already there).`);
+  console.log("Schools import them on the Question Bank screen; a teacher approves each one before it can be used.");
 }
 
 main()

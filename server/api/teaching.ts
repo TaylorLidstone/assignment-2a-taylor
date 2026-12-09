@@ -19,11 +19,13 @@ import {
   ClassGroupModel,
   UserModel,
   appendAuditLog,
-  currentSchool,
   type AssessmentTemplateDocument,
   type UserDocument,
 } from "../db/models";
-import { currentUser, requireAuth, requireRole } from "../auth/session";
+import { currentUser, isSchoolAdmin, requireAuth, requireRole } from "../auth/session";
+import { ESTIMATES, assertAiAvailable } from "../billing/allowance";
+import { meteredClient } from "../billing/metering";
+import { claudeClient } from "../ai/provider";
 import { blueprintAvailability, computeResult } from "../assessment/engine";
 import { issueRewards, syncLedgerSoon } from "../assessment/coins";
 import { ApiError } from "./data";
@@ -32,8 +34,10 @@ import { aiMode, aiStatus, describeAiError } from "../ai/provider";
 import { rateLimit } from "../auth/rate-limit";
 import { formatDate, formatTimestamp } from "./format";
 
+import { here } from "../tenancy/here";
+
 export const teachingRoutes = Router();
-const staff = [requireAuth(), requireRole("teacher", "admin")];
+const staff = [requireAuth(), requireRole("teacher", "school_admin")];
 
 function objectId(value: unknown, what = "ID"): Types.ObjectId {
   if (typeof value !== "string" || !Types.ObjectId.isValid(value)) throw new ApiError(400, "invalid_id", `That ${what} isn't valid`);
@@ -79,14 +83,15 @@ function audit(req: Request, user: UserDocument, action: string, label: string, 
 
 const names = async (ids: (Types.ObjectId | null | undefined)[]) =>
   new Map(
-    (await UserModel.find({ _id: { $in: ids.filter(Boolean) } }, { firstName: 1, lastName: 1 }).lean()).map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]),
+    // Authors can be Kanavoogle staff acting as admin (no school), so look names up by id only.
+    (await UserModel.find({ _id: { $in: ids.filter(Boolean) } }, { firstName: 1, lastName: 1 }).setOptions({ platformWide: "names of authors and reviewers" }).lean()).map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]),
   );
 
 // ------------------------------------------------------------- item bank
 
 /** GET /api/items?status=&subject=&skill=&q= */
 teachingRoutes.get("/items", ...staff, async (req, res) => {
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { school: here() };
   if (typeof req.query.status === "string" && ITEM_STATUSES.includes(req.query.status as never)) filter.status = req.query.status;
   else filter.status = { $ne: "retired" };
   if (typeof req.query.subject === "string" && req.query.subject) filter.subject = req.query.subject;
@@ -95,10 +100,10 @@ teachingRoutes.get("/items", ...staff, async (req, res) => {
     filter.prompt = { $regex: req.query.q.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
   }
   const items = await AssessmentItemModel.find(filter).select("+answer").sort({ updatedAt: -1 }).limit(500).lean();
-  const used = new Set((await AssessmentAttemptModel.distinct("questions.item", { "questions.item": { $in: items.map((i) => i._id) } })).map(String));
+  const used = new Set((await AssessmentAttemptModel.distinct("questions.item", { school: here(), "questions.item": { $in: items.map((i) => i._id) } })).map(String));
   const people = await names(items.flatMap((i) => [i.createdBy, i.review?.reviewedBy]));
-  const subjects = await AssessmentItemModel.distinct("subject");
-  const counts = await AssessmentItemModel.aggregate<{ _id: string; n: number }>([{ $group: { _id: "$status", n: { $sum: 1 } } }]);
+  const subjects = await AssessmentItemModel.distinct("subject", { school: here() });
+  const counts = await AssessmentItemModel.aggregate<{ _id: string; n: number }>([{ $match: { school: here() } }, { $group: { _id: "$status", n: { $sum: 1 } } }]);
   res.json({
     subjects: subjects.sort(),
     counts: Object.fromEntries(counts.map((c) => [c._id, c.n])),
@@ -158,7 +163,7 @@ function itemFields(body: Record<string, unknown>) {
 /** POST /api/items: a new question (starts as pending review). */
 teachingRoutes.post("/items", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const item = await AssessmentItemModel.create({ ...itemFields(req.body ?? {}), source: "teacher", status: "pending_review", createdBy: me._id });
+  const item = await AssessmentItemModel.create({ school: here(), ...itemFields(req.body ?? {}), source: "teacher", status: "pending_review", createdBy: me._id });
   await audit(req, me, "item.create", `Question added (${item.subject}, ${skillLabel(item.skill as SkillKey)})`, { resource: { type: "item", id: item._id.toString() } });
   res.status(201).json({ id: item._id.toString() });
 });
@@ -166,9 +171,9 @@ teachingRoutes.post("/items", ...staff, async (req, res) => {
 /** PUT /api/items/:id: edit. Questions already used in a paper can't change (retire and replace them). */
 teachingRoutes.put("/items/:id", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const item = await AssessmentItemModel.findById(objectId(req.params.id, "question")).select("+answer");
+  const item = await AssessmentItemModel.findOne({ _id: objectId(req.params.id, "question"), school: here() }).select("+answer");
   if (!item) throw new ApiError(404, "item_not_found", "Question not found");
-  if (await AssessmentAttemptModel.exists({ "questions.item": item._id })) {
+  if (await AssessmentAttemptModel.exists({ school: here(), "questions.item": item._id })) {
     throw new ApiError(409, "item_in_use", "Students have already answered this question, so it can't be edited. Retire it and add a new one instead.");
   }
   item.set({ ...itemFields(req.body ?? {}), status: "pending_review", review: undefined });
@@ -180,7 +185,7 @@ teachingRoutes.put("/items/:id", ...staff, async (req, res) => {
 /** POST /api/items/:id/review { decision: "approve" | "reject", comments } */
 teachingRoutes.post("/items/:id/review", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const item = await AssessmentItemModel.findById(objectId(req.params.id, "question")).select("+answer");
+  const item = await AssessmentItemModel.findOne({ _id: objectId(req.params.id, "question"), school: here() }).select("+answer");
   if (!item) throw new ApiError(404, "item_not_found", "Question not found");
   const decision = req.body?.decision;
   if (decision !== "approve" && decision !== "reject") throw new ApiError(400, "invalid_decision", "Approve or reject the question");
@@ -198,7 +203,7 @@ teachingRoutes.post("/items/:id/review", ...staff, async (req, res) => {
 /** POST /api/items/:id/retire: removes a question from future papers (kept for past ones). */
 teachingRoutes.post("/items/:id/retire", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const result = await AssessmentItemModel.updateOne({ _id: objectId(req.params.id, "question") }, { $set: { status: "retired" } });
+  const result = await AssessmentItemModel.updateOne({ school: here(), _id: objectId(req.params.id, "question") }, { $set: { status: "retired" } });
   if (result.matchedCount === 0) throw new ApiError(404, "item_not_found", "Question not found");
   await audit(req, me, "item.retire", "Question retired", { resource: { type: "item", id: String(req.params.id) } });
   res.json({ ok: true });
@@ -208,9 +213,9 @@ teachingRoutes.post("/items/:id/retire", ...staff, async (req, res) => {
 
 async function editableTemplate(req: Request): Promise<AssessmentTemplateDocument> {
   const me = currentUser(req);
-  const template = await AssessmentTemplateModel.findById(objectId(req.params.id, "template"));
+  const template = await AssessmentTemplateModel.findOne({ _id: objectId(req.params.id, "template"), school: here() });
   if (!template) throw new ApiError(404, "template_not_found", "Assessment template not found");
-  if (me.role !== "admin" && !template.createdBy.equals(me._id)) {
+  if (!isSchoolAdmin(req) && !template.createdBy.equals(me._id)) {
     throw new ApiError(403, "forbidden", "Only the teacher who created this template (or an administrator) can change it");
   }
   return template;
@@ -219,12 +224,12 @@ async function editableTemplate(req: Request): Promise<AssessmentTemplateDocumen
 /** GET /api/templates/:id: everything needed to edit and assign a template. */
 teachingRoutes.get("/templates/:id", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const template = await AssessmentTemplateModel.findById(objectId(req.params.id, "template"));
+  const template = await AssessmentTemplateModel.findOne({ _id: objectId(req.params.id, "template"), school: here() });
   if (!template) throw new ApiError(404, "template_not_found", "Assessment template not found");
   const classIds = template.assignments.map((a) => a.classGroup);
-  const classes = await ClassGroupModel.find({ _id: { $in: classIds } }, { name: 1, students: 1 }).lean();
-  const attempts = await AssessmentAttemptModel.find({ template: template._id }, { status: 1, classGroup: 1 }).lean();
-  const myClasses = await ClassGroupModel.find(me.role === "admin" ? { archived: false } : { teachers: me._id, archived: false }, { name: 1 }).sort({ name: 1 }).lean();
+  const classes = await ClassGroupModel.find({ school: here(), _id: { $in: classIds } }, { name: 1, students: 1 }).lean();
+  const attempts = await AssessmentAttemptModel.find({ school: here(), template: template._id }, { status: 1, classGroup: 1 }).lean();
+  const myClasses = await ClassGroupModel.find({ school: here(), archived: false, ...(isSchoolAdmin(req) ? {} : { teachers: me._id }) }, { name: 1 }).sort({ name: 1 }).lean();
   const author = await names([template.createdBy]);
   res.json({
     id: template._id.toString(),
@@ -240,7 +245,7 @@ teachingRoutes.get("/templates/:id", ...staff, async (req, res) => {
     durationMinutes: template.durationMinutes,
     blueprint: await blueprintAvailability(template),
     createdBy: author.get(template.createdBy.toString()) ?? "",
-    canEdit: me.role === "admin" || template.createdBy.equals(me._id),
+    canEdit: isSchoolAdmin(req) || template.createdBy.equals(me._id),
     locked: attempts.length > 0,
     assignments: template.assignments.map((a) => {
       const c = classes.find((x) => x._id.equals(a.classGroup));
@@ -284,7 +289,7 @@ function templateFields(body: Record<string, unknown>) {
 /** POST /api/templates: a new draft. */
 teachingRoutes.post("/templates", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const template = await AssessmentTemplateModel.create({ ...templateFields(req.body ?? {}), status: "draft", createdBy: me._id });
+  const template = await AssessmentTemplateModel.create({ school: here(), ...templateFields(req.body ?? {}), status: "draft", createdBy: me._id });
   await audit(req, me, "template.create", `Template created: ${template.title}`, { resource: { type: "template", id: template._id.toString() } });
   res.status(201).json({ id: template._id.toString() });
 });
@@ -294,7 +299,7 @@ teachingRoutes.put("/templates/:id", ...staff, async (req, res) => {
   const me = currentUser(req);
   const template = await editableTemplate(req);
   const fields = templateFields(req.body ?? {});
-  if (await AssessmentAttemptModel.exists({ template: template._id })) {
+  if (await AssessmentAttemptModel.exists({ school: here(), template: template._id })) {
     const sameBlueprint = JSON.stringify(fields.blueprint) === JSON.stringify(template.blueprint.map((r) => ({ skill: r.skill, complexity: r.complexity, count: r.count })));
     if (!sameBlueprint || fields.subject !== template.subject) {
       throw new ApiError(409, "template_in_use", "Students have already sat this assessment, so its subject and questions can't change. Duplicate it instead.");
@@ -329,11 +334,11 @@ teachingRoutes.post("/templates/:id/status", ...staff, async (req, res) => {
 /** POST /api/templates/:id/duplicate: a draft copy (for changing a template students have used). */
 teachingRoutes.post("/templates/:id/duplicate", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const source = await AssessmentTemplateModel.findById(objectId(req.params.id, "template")).lean();
+  const source = await AssessmentTemplateModel.findOne({ _id: objectId(req.params.id, "template"), school: here() }).lean();
   if (!source) throw new ApiError(404, "template_not_found", "Assessment template not found");
   const { _id, createdAt, updatedAt, publishedAt, assignments, status, createdBy, ...rest } = source as Record<string, unknown>;
   void [_id, createdAt, updatedAt, publishedAt, assignments, status, createdBy];
-  const copy = await AssessmentTemplateModel.create({ ...rest, title: `${source.title} (copy)`.slice(0, 200), status: "draft", createdBy: me._id, assignments: [] });
+  const copy = await AssessmentTemplateModel.create({ school: here(), ...rest, title: `${source.title} (copy)`.slice(0, 200), status: "draft", createdBy: me._id, assignments: [] });
   await audit(req, me, "template.create", `Template duplicated: ${source.title}`, { resource: { type: "template", id: copy._id.toString() } });
   res.status(201).json({ id: copy._id.toString() });
 });
@@ -341,11 +346,11 @@ teachingRoutes.post("/templates/:id/duplicate", ...staff, async (req, res) => {
 /** PUT /api/templates/:id/assignments/:classId { dueAt }: assign to a class (or change the due date). */
 teachingRoutes.put("/templates/:id/assignments/:classId", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const template = await AssessmentTemplateModel.findById(objectId(req.params.id, "template"));
+  const template = await AssessmentTemplateModel.findOne({ _id: objectId(req.params.id, "template"), school: here() });
   if (!template) throw new ApiError(404, "template_not_found", "Assessment template not found");
   if (template.status !== "published") throw new ApiError(409, "not_published", "Publish the template before assigning it");
   const classId = objectId(req.params.classId, "class");
-  const classGroup = await ClassGroupModel.findOne({ _id: classId, archived: false, ...(me.role === "admin" ? {} : { teachers: me._id }) });
+  const classGroup = await ClassGroupModel.findOne({ school: here(), _id: classId, archived: false, ...(isSchoolAdmin(req) ? {} : { teachers: me._id }) });
   if (!classGroup) throw new ApiError(403, "forbidden", "You can only assign assessments to your own classes");
   const dueAt = req.body?.dueAt ? new Date(`${req.body.dueAt}T23:59:00`) : undefined;
   if (dueAt && Number.isNaN(dueAt.getTime())) throw new ApiError(400, "invalid_date", "That due date isn't valid");
@@ -360,10 +365,10 @@ teachingRoutes.put("/templates/:id/assignments/:classId", ...staff, async (req, 
 /** DELETE /api/templates/:id/assignments/:classId */
 teachingRoutes.delete("/templates/:id/assignments/:classId", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const template = await AssessmentTemplateModel.findById(objectId(req.params.id, "template"));
+  const template = await AssessmentTemplateModel.findOne({ _id: objectId(req.params.id, "template"), school: here() });
   if (!template) throw new ApiError(404, "template_not_found", "Assessment template not found");
   const classId = objectId(req.params.classId, "class");
-  if (me.role !== "admin" && !(await ClassGroupModel.exists({ _id: classId, teachers: me._id }))) {
+  if (!isSchoolAdmin(req) && !(await ClassGroupModel.exists({ school: here(), _id: classId, teachers: me._id }))) {
     throw new ApiError(403, "forbidden", "You can only change assignments for your own classes");
   }
   template.assignments = template.assignments.filter((a) => !a.classGroup.equals(classId)) as typeof template.assignments;
@@ -375,22 +380,22 @@ teachingRoutes.delete("/templates/:id/assignments/:classId", ...staff, async (re
 // --------------------------------------------------------------- marking
 
 /** Attempts the viewer may mark: from their classes (admins: all). */
-async function markingScope(me: UserDocument) {
-  if (me.role === "admin") return {};
-  const classes = await ClassGroupModel.find({ teachers: me._id }, { _id: 1 }).lean();
+async function markingScope(req: Request, me: UserDocument) {
+  if (isSchoolAdmin(req)) return {};
+  const classes = await ClassGroupModel.find({ school: here(), teachers: me._id }, { _id: 1 }).lean();
   return { classGroup: { $in: classes.map((c) => c._id) } };
 }
 
 /** GET /api/marking: submitted work waiting to be marked or released. */
 teachingRoutes.get("/marking", ...staff, async (req, res) => {
   const me = currentUser(req);
-  const attempts = await AssessmentAttemptModel.find({ ...(await markingScope(me)), status: { $in: ["submitted", "marked", "released"] } })
+  const attempts = await AssessmentAttemptModel.find({ school: here(), ...(await markingScope(req, me)), status: { $in: ["submitted", "marked", "released"] } })
     .sort({ submittedAt: -1 })
     .limit(500)
     .lean();
   const people = await names(attempts.map((a) => a.student));
-  const templates = new Map((await AssessmentTemplateModel.find({ _id: { $in: attempts.map((a) => a.template) } }, { title: 1 }).lean()).map((t) => [t._id.toString(), t.title]));
-  const classes = new Map((await ClassGroupModel.find({ _id: { $in: attempts.flatMap((a) => (a.classGroup ? [a.classGroup] : [])) } }, { name: 1 }).lean()).map((c) => [c._id.toString(), c.name]));
+  const templates = new Map((await AssessmentTemplateModel.find({ school: here(), _id: { $in: attempts.map((a) => a.template) } }, { title: 1 }).lean()).map((t) => [t._id.toString(), t.title]));
+  const classes = new Map((await ClassGroupModel.find({ school: here(), _id: { $in: attempts.flatMap((a) => (a.classGroup ? [a.classGroup] : [])) } }, { name: 1 }).lean()).map((c) => [c._id.toString(), c.name]));
   res.json({
     counts: {
       toMark: attempts.filter((a) => a.status === "submitted").length,
@@ -420,7 +425,7 @@ teachingRoutes.post("/marking/release", ...staff, async (req, res) => {
   const me = currentUser(req);
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map((id: unknown) => objectId(id, "attempt"));
   if (ids.length === 0) throw new ApiError(400, "nothing_selected", "Choose at least one marked result to release");
-  const attempts = await AssessmentAttemptModel.find({ _id: { $in: ids }, status: "marked", ...(await markingScope(me)) });
+  const attempts = await AssessmentAttemptModel.find({ school: here(), _id: { $in: ids }, status: "marked", ...(await markingScope(req, me)) });
   let coins = 0;
   for (const attempt of attempts) {
     attempt.status = "released";
@@ -440,7 +445,7 @@ teachingRoutes.post("/marking/release", ...staff, async (req, res) => {
 
 async function markableAttempt(req: Request) {
   const me = currentUser(req);
-  const attempt = await AssessmentAttemptModel.findOne({ _id: objectId(req.params.id, "attempt"), ...(await markingScope(me)) });
+  const attempt = await AssessmentAttemptModel.findOne({ school: here(), _id: objectId(req.params.id, "attempt"), ...(await markingScope(req, me)) });
   if (!attempt) throw new ApiError(404, "attempt_not_found", "Submission not found (or not in your classes)");
   if (attempt.status === "in_progress") throw new ApiError(409, "not_submitted", "The student hasn't submitted this yet");
   return attempt;
@@ -450,9 +455,9 @@ async function markableAttempt(req: Request) {
 teachingRoutes.get("/marking/:id", ...staff, async (req, res) => {
   const me = currentUser(req);
   const attempt = await markableAttempt(req);
-  const student = await UserModel.findById(attempt.student, { firstName: 1, lastName: 1, walletId: 1 }).lean();
-  const template = await AssessmentTemplateModel.findById(attempt.template, { title: 1, subject: 1 }).lean();
-  const items = await AssessmentItemModel.find({ _id: { $in: attempt.questions.map((q) => q.item) } }).select("+answer").lean();
+  const student = await UserModel.findOne({ _id: attempt.student, school: here() }, { firstName: 1, lastName: 1, walletId: 1 }).lean();
+  const template = await AssessmentTemplateModel.findOne({ _id: attempt.template, school: here() }, { title: 1, subject: 1 }).lean();
+  const items = await AssessmentItemModel.find({ school: here(), _id: { $in: attempt.questions.map((q) => q.item) } }).select("+answer").lean();
   const byId = new Map(items.map((i) => [i._id.toString(), i]));
   await audit(req, me, "marking.view", `${student?.firstName} ${student?.lastName}: ${template?.title}`, { subjectStudent: attempt.student });
   res.json({
@@ -488,12 +493,18 @@ teachingRoutes.get("/marking/:id", ...staff, async (req, res) => {
 
 /** POST /api/marking/:id { marks: { [itemId]: points }, feedback }: saves marks for written answers. */
 /** AI marking help must be turned on by an admin, and AI must be set up. */
-async function aiMarkingMode(): Promise<"claude" | "offline"> {
-  const school = await currentSchool();
-  if (!school?.aiMarkingEnabled) throw new ApiError(403, "ai_marking_off", "AI marking help is turned off. An administrator can turn it on in School Settings.");
+async function aiMarkingMode(req: Request, feature: "aiMarking" | "aiFeedback"): Promise<"claude" | "offline"> {
   const mode = aiMode();
   if (mode === "off") throw new ApiError(409, "ai_off", "AI isn't set up on this server. An administrator needs to add ANTHROPIC_API_KEY.");
+  const school = await assertAiAvailable(req, feature, mode === "claude" ? ESTIMATES.markingCallMicros : 0);
+  if (!school.aiMarkingEnabled) throw new ApiError(403, "ai_marking_off", "AI marking help is turned off. A school admin can turn it on in School Settings.");
   return mode;
+}
+
+/** A Claude client that charges this school's AI allowance for each call. */
+function schoolClient(req: Request, feature: "mark_suggest" | "feedback_draft", attemptId: Types.ObjectId) {
+  const me = currentUser(req);
+  return meteredClient(claudeClient(), { schoolId: here(), timezone: req.tenant?.school?.timezone ?? undefined, userId: me._id, feature, attemptId, sample: Boolean(me.sample) });
 }
 
 /** POST /api/marking/:id/ai-suggest: suggested marks for written answers (never saved). */
@@ -502,10 +513,10 @@ const perUser = (req: Request) => String(currentUser(req)._id);
 
 teachingRoutes.post("/marking/:id/ai-suggest", ...staff, rateLimit("ai-mark", 60, 10 * 60_000, perUser), async (req, res) => {
   const me = currentUser(req);
-  const mode = await aiMarkingMode();
+  const mode = await aiMarkingMode(req, "aiMarking");
   const attempt = await markableAttempt(req);
   if (attempt.status === "released") throw new ApiError(409, "already_released", "Results have been released, so marks are final");
-  const items = await AssessmentItemModel.find({ _id: { $in: attempt.questions.map((q) => q.item) }, type: "short_response" }).select("+answer").lean();
+  const items = await AssessmentItemModel.find({ school: here(), _id: { $in: attempt.questions.map((q) => q.item) }, type: "short_response" }).select("+answer").lean();
   const inputs = attempt.questions
     .map((q) => {
       const item = items.find((i) => i._id.equals(q.item));
@@ -524,7 +535,7 @@ teachingRoutes.post("/marking/:id/ai-suggest", ...staff, rateLimit("ai-mark", 60
   if (!inputs.length) throw new ApiError(400, "nothing_to_mark", "There are no written answers on this paper.");
   let suggestions;
   try {
-    suggestions = await suggestMarks(inputs, mode);
+    suggestions = await suggestMarks(inputs, mode, mode === "claude" ? schoolClient(req, "mark_suggest", attempt._id) : undefined);
   } catch (error) {
     throw new ApiError(502, "ai_failed", describeAiError(error));
   }
@@ -535,10 +546,10 @@ teachingRoutes.post("/marking/:id/ai-suggest", ...staff, rateLimit("ai-mark", 60
 /** POST /api/marking/:id/ai-feedback: a draft feedback comment (never saved). */
 teachingRoutes.post("/marking/:id/ai-feedback", ...staff, rateLimit("ai-feedback", 60, 10 * 60_000, perUser), async (req, res) => {
   const me = currentUser(req);
-  const mode = await aiMarkingMode();
+  const mode = await aiMarkingMode(req, "aiFeedback");
   const attempt = await markableAttempt(req);
-  const template = await AssessmentTemplateModel.findById(attempt.template, { title: 1 }).lean();
-  const items = await AssessmentItemModel.find({ _id: { $in: attempt.questions.map((q) => q.item) } }, { prompt: 1 }).lean();
+  const template = await AssessmentTemplateModel.findOne({ _id: attempt.template, school: here() }, { title: 1 }).lean();
+  const items = await AssessmentItemModel.find({ school: here(), _id: { $in: attempt.questions.map((q) => q.item) } }, { prompt: 1 }).lean();
   const result = attempt.result ?? computeResult(attempt); // provisional if not fully marked yet
   let feedback;
   try {
@@ -559,6 +570,7 @@ teachingRoutes.post("/marking/:id/ai-feedback", ...staff, rateLimit("ai-feedback
         }),
       },
       mode,
+      mode === "claude" ? schoolClient(req, "feedback_draft", attempt._id) : undefined,
     );
   } catch (error) {
     throw new ApiError(502, "ai_failed", describeAiError(error));

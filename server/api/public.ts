@@ -10,14 +10,15 @@ import {
   AssessmentAttemptModel,
   UserModel,
   WalletEventModel,
+  SchoolModel,
   appendAuditLog,
-  currentSchool,
   resolveVerificationToken,
   walletBalances,
 } from "../db/models";
 import { computeEvidenceHash, describeLedgerError, getChainInfo, getLedgerWallet } from "../ledger";
 import { rateLimit } from "../auth/rate-limit";
 import { ApiError, releasedAttempts, skillTotals } from "./data";
+import { runInSchool } from "../tenancy/context";
 import { formatDate, skillLevel } from "./format";
 
 export const healthRoutes = Router();
@@ -48,31 +49,35 @@ publicRoutes.get("/verify/:code", rateLimit("verify", 300, 10 * 60_000), async (
   const link = await resolveVerificationToken(String(req.params.code));
   if (!link) {
     await appendAuditLog({
+      school: null,
       actorRole: "anonymous", action: "verification.view", ip: req.ip, status: "failure",
       details: { label: "Unknown or expired code" },
     });
     throw new ApiError(404, "credential_not_found", "No active credential has that code. It may have expired or been revoked.");
   }
-  const student = await UserModel.findById(link.student);
+  // Everything after this is in the student's school (the code says which).
+  await runInSchool(link.school, async () => {
+  const student = await UserModel.findOne({ _id: link.student, school: link.school });
   if (!student?.walletId) throw new ApiError(404, "credential_not_found", "This credential's wallet no longer exists.");
 
   const disclosed = link.disclosedSkills as SkillKey[];
   const totals = skillTotals(await releasedAttempts(student._id));
-  const balances = new Map((await walletBalances(student._id)).map((b) => [b.skill, b.coins]));
+  const balances = new Map((await walletBalances(student._id, link.school)).map((b) => [b.skill, b.coins]));
+  const school = await SchoolModel.findById(link.school, { name: 1 }).lean();
   const achievements = link.includeAchievements
-    ? await AchievementModel.find({ student: student._id }).sort({ awardedAt: 1 }).lean()
+    ? await AchievementModel.find({ school: link.school, student: student._id }).sort({ awardedAt: 1 }).lean()
     : [];
 
   let ledger;
   try {
     const onChain = await getLedgerWallet(student.walletId);
     const onChainEvents = new Map(onChain.events.map((e) => [e.eventId, e]));
-    const events = await WalletEventModel.find({ student: student._id, skill: { $in: disclosed } }).lean();
+    const events = await WalletEventModel.find({ school: link.school, student: student._id, skill: { $in: disclosed } }).lean();
     const missing = events.filter((e) => !onChainEvents.has(e._id.toString())).length;
     const balanceMismatches = disclosed.filter((skill) => (onChain.balances[skill] ?? 0) !== (balances.get(skill) ?? 0));
 
     const attemptIds = [...new Set(events.flatMap((e) => (e.type === "issued" && e.sourceAttempt ? [e.sourceAttempt.toString()] : [])))];
-    const attempts = await AssessmentAttemptModel.find({ _id: { $in: attemptIds } });
+    const attempts = await AssessmentAttemptModel.find({ school: link.school, _id: { $in: attemptIds } });
     let evidenceMismatches = 0;
     for (const attempt of attempts) {
       const recorded = events
@@ -104,7 +109,7 @@ publicRoutes.get("/verify/:code", rateLimit("verify", 300, 10 * 60_000), async (
     credential: {
       name: `${student.firstName} ${student.lastName}`,
       id: student.walletId,
-      school: (await currentSchool())?.name ?? student.school ?? "",
+      school: school?.name ?? "",
       grade: `Grade ${student.yearLevel}`,
       issued: formatDate(link.createdAt),
       expires: link.expiresAt ? formatDate(link.expiresAt) : null,
@@ -119,5 +124,6 @@ publicRoutes.get("/verify/:code", rateLimit("verify", 300, 10 * 60_000), async (
       achievements: achievements.map((a) => ({ code: a.code, title: a.title })),
     },
     ledger,
+  });
   });
 });

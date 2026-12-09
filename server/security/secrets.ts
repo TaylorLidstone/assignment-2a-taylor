@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 
 // Encrypts small secrets (2FA keys) before they are stored in MongoDB, so a
 // copy of the database alone can't be used to generate anyone's codes.
@@ -42,4 +42,13 @@ export function decryptSecret(stored: string): string {
 /** Called at start-up so a missing APP_SECRET fails fast in production. */
 export function assertSecretsConfigured(): void {
   appSecret();
+}
+
+/**
+ * A keyed hash for looking a secret up without storing it in the clear,
+ * e.g. which school a staff code belongs to. Same input, same output.
+ */
+export function lookupHash(label: string, value: string): string {
+  const lookupKey = Buffer.from(hkdfSync("sha256", appSecret(), "digital-skills-wallet", `lookup-${label}-v1`, 32));
+  return createHmac("sha256", lookupKey).update(value).digest("hex");
 }

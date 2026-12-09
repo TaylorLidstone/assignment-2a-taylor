@@ -10,6 +10,8 @@ import {
 } from "../db/models";
 import { percent } from "./format";
 
+import { here } from "../tenancy/here";
+
 /** An error the API turns into a JSON response with this status code. */
 export class ApiError extends Error {
   constructor(
@@ -22,14 +24,14 @@ export class ApiError extends Error {
 }
 
 export async function findStudent(walletId: string) {
-  const student = await UserModel.findOne({ walletId: walletId.toUpperCase(), role: "student" });
+  const student = await UserModel.findOne({ school: here(), walletId: walletId.toUpperCase(), role: "student" });
   if (!student) throw new ApiError(404, "student_not_found", `No student with wallet ID ${walletId}`);
   return student;
 }
 
 /** True if the teacher teaches the student in at least one active class. */
 export async function teachesStudent(teacherId: Types.ObjectId, studentId: Types.ObjectId): Promise<boolean> {
-  return (await ClassGroupModel.exists({ teachers: teacherId, students: studentId, archived: false })) !== null;
+  return (await ClassGroupModel.exists({ school: here(), teachers: teacherId, students: studentId, archived: false })) !== null;
 }
 
 export type SkillTotals = Record<SkillKey, { score: number; maxScore: number; percent: number; assessed: boolean }>;
@@ -65,12 +67,12 @@ export function skillTrends(releasedOldestFirst: AssessmentAttemptDocument[]): R
 
 /** Released attempts for a student, oldest first. */
 export function releasedAttempts(studentId: Types.ObjectId) {
-  return AssessmentAttemptModel.find({ student: studentId, status: "released" }).sort({ releasedAt: 1 });
+  return AssessmentAttemptModel.find({ school: here(), student: studentId, status: "released" }).sort({ releasedAt: 1 });
 }
 
 /** Template titles and subjects by ID. */
 export async function templateLookup(ids: Types.ObjectId[]) {
-  const templates = await AssessmentTemplateModel.find({ _id: { $in: ids } }, { title: 1, subject: 1, durationMinutes: 1 }).lean();
+  const templates = await AssessmentTemplateModel.find({ school: here(), _id: { $in: ids } }, { title: 1, subject: 1, durationMinutes: 1 }).lean();
   return new Map(templates.map((t) => [t._id.toString(), t]));
 }
 
@@ -79,7 +81,7 @@ export async function templateLookup(ids: Types.ObjectId[]) {
  * once). null when no student in the group has been assessed in that skill.
  */
 export async function groupSkillAverages(studentIds: (Types.ObjectId | string)[]): Promise<Record<SkillKey, number | null>> {
-  const attempts = await AssessmentAttemptModel.find({ student: { $in: studentIds }, status: "released" });
+  const attempts = await AssessmentAttemptModel.find({ school: here(), student: { $in: studentIds }, status: "released" });
   const byStudent = new Map<string, AssessmentAttemptDocument[]>();
   for (const attempt of attempts) {
     const key = attempt.student.toString();
