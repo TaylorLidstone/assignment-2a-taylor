@@ -202,10 +202,10 @@ export function SignUpPanel({ initialCode = '', onCancel }: { initialCode?: stri
   );
 }
 
-/** First-time setup: create the school and its first administrator. */
+/** First-time setup: create the first Kanavoogle admin (schools are added afterwards, by invite). */
 export function SetupPanel({ onCancel }: { onCancel?: () => void }) {
   const { refresh } = useAuth();
-  const [form, setForm] = useState({ setupCode: '', schoolName: '', firstName: '', lastName: '', email: '' });
+  const [form, setForm] = useState({ setupCode: '', firstName: '', lastName: '', email: '' });
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
@@ -228,15 +228,12 @@ export function SetupPanel({ onCancel }: { onCancel?: () => void }) {
   return (
     <form onSubmit={submit}>
       <div className="mb-5">
-        <h1 className="font-display font-700 text-2xl text-gray-900 mb-1">Set up your school</h1>
-        <p className="text-sm text-gray-500 font-body">This installation is new. Create the school and the first administrator account.</p>
+        <h1 className="font-display font-700 text-2xl text-gray-900 mb-1">Set up Kanavoogle</h1>
+        <p className="text-sm text-gray-500 font-body">This installation is new. Create the first Kanavoogle admin account. You&apos;ll add schools after signing in, and each school&apos;s admin sets up their own school from an invite link.</p>
       </div>
       <div className="flex flex-col gap-3">
         <Field id="setup-code" label="Setup code" hint={<>Printed in the server log when the app starts (e.g. <code className="text-gray-500">docker compose logs app</code>).</>}>
           <input id="setup-code" required autoComplete="off" spellCheck={false} value={form.setupCode} onChange={(e) => setForm({ ...form, setupCode: formatCodeInput(e.target.value) })} placeholder="XXXX-XXXX-XXXX" className={`${inputClass} font-mono tracking-[0.15em]`} />
-        </Field>
-        <Field id="school-name" label="School name">
-          <input id="school-name" required value={form.schoolName} onChange={(e) => setForm({ ...form, schoolName: e.target.value })} placeholder="e.g. Kelvin Grove State College" className={inputClass} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field id="setup-first" label="Your first name">
@@ -253,7 +250,7 @@ export function SetupPanel({ onCancel }: { onCancel?: () => void }) {
       </div>
       {error && <p role="alert" className="text-sm text-red-600 font-body mt-4">{error}</p>}
       <button type="submit" disabled={busy} className={`${primaryButton} mt-6`}>
-        {busy ? 'Setting up…' : 'Create school and admin account'}
+        {busy ? 'Setting up…' : 'Create Kanavoogle admin account'}
       </button>
       {onCancel && (
         <button type="button" onClick={onCancel} className="w-full mt-3 text-sm text-gray-500 hover:text-gray-700 font-body">

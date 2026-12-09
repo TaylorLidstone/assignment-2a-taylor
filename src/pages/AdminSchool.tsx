@@ -4,6 +4,8 @@ import { apiSend, ApiRequestError, useApiData } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Alert, Badge, Button, Card, copyText, Field, Input, PageHeader, PageStatus, Select } from '../components/ui';
 import type { AiStatus } from '../lib/ai';
+import { PlanBanners, PlanUsageCard, SAMPLE_PLAN } from '../components/PlanUsage';
+import type { SchoolPlanSummary } from './platform/shared';
 
 interface Props { setPage: (p: Page) => void; }
 
@@ -16,19 +18,21 @@ interface School {
   academicYear: number;
   term: number;
   walletPrefix: string;
+  walletPrefixLocked?: boolean;
   aiMarkingEnabled: boolean;
 }
 
-const blank: School = { name: '', shortName: '', address: '', contactEmail: '', timezone: 'Australia/Brisbane', academicYear: new Date().getFullYear(), term: 1, walletPrefix: 'DSW', aiMarkingEnabled: false };
+const blank: School = { name: '', shortName: '', address: '', contactEmail: '', timezone: 'Australia/Brisbane', academicYear: new Date().getFullYear(), term: 1, walletPrefix: '', aiMarkingEnabled: false };
 const TIMEZONES = ['Australia/Brisbane', 'Australia/Sydney', 'Australia/Melbourne', 'Australia/Hobart', 'Australia/Adelaide', 'Australia/Darwin', 'Australia/Perth', 'Pacific/Auckland'];
 
 export default function AdminSchool(_: Props) {
   const { refresh } = useAuth();
-  const loaded = useApiData<{ school: School | null; staffCode: string | null; staffCodeEnabled: boolean; ai: Omit<AiStatus, 'markingEnabled'> }>('/admin/school', {
-    school: { ...blank, name: 'Northview Secondary College', aiMarkingEnabled: true },
+  const loaded = useApiData<{ school: School | null; staffCode: string | null; staffCodeEnabled: boolean; ai: Omit<AiStatus, 'markingEnabled'>; plan: SchoolPlanSummary }>('/admin/school', {
+    school: { ...blank, name: 'Northview Secondary College', walletPrefix: 'NSC', walletPrefixLocked: true, aiMarkingEnabled: true },
     staffCode: 'K7Q2-M9XD-4PLA',
     staffCodeEnabled: true,
     ai: { mode: 'offline', model: 'offline-demo', label: 'Offline demo (not real AI)' },
+    plan: SAMPLE_PLAN,
   });
   // The last saved settings, so the AI switch can save on its own without saving half-finished edits in the form.
   const [saved, setSaved] = useState<School | null>(null);
@@ -92,6 +96,7 @@ export default function AdminSchool(_: Props) {
   return (
     <div className="p-8 max-w-3xl">
       <PageHeader eyebrow="Administration" accent="blue" title="School settings" subtitle={loaded.data.school ? 'These details appear on student wallets and shared credentials.' : 'Enter your school’s details to get started.'} />
+      {loaded.data.plan && <PlanBanners plan={loaded.data.plan} />}
       <Card>
         <form onSubmit={save} className="grid sm:grid-cols-2 gap-4">
           <Field label="School name" className="sm:col-span-2">
@@ -119,8 +124,18 @@ export default function AdminSchool(_: Props) {
               {[...new Set([form.timezone, ...TIMEZONES])].map((tz) => <option key={tz} value={tz}>{tz}</option>)}
             </Select>
           </Field>
-          <Field label="Wallet ID prefix" hint={`New wallets look like ${form.walletPrefix || 'DSW'}-${form.academicYear}-JS-4821`}>
-            <Input required maxLength={6} value={form.walletPrefix} onChange={(e) => setForm({ ...form, walletPrefix: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })} />
+          <Field
+            label="Wallet ID prefix"
+            hint={form.walletPrefixLocked ? `Locked: wallets already use it (e.g. ${form.walletPrefix}-${form.academicYear}-JS-4821)` : `Unique to your school. New wallets look like ${form.walletPrefix || 'ABC'}-${form.academicYear}-JS-4821`}
+          >
+            <Input
+              required
+              maxLength={6}
+              value={form.walletPrefix}
+              readOnly={form.walletPrefixLocked}
+              className={form.walletPrefixLocked ? 'bg-gray-50 text-gray-500' : ''}
+              onChange={(e) => setForm({ ...form, walletPrefix: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })}
+            />
           </Field>
           {message && <div className="sm:col-span-2"><Alert tone={message.tone}>{message.text}</Alert></div>}
           <div className="sm:col-span-2">
@@ -128,6 +143,7 @@ export default function AdminSchool(_: Props) {
           </div>
         </form>
       </Card>
+      {loaded.data.plan && <PlanUsageCard plan={loaded.data.plan} />}
       <Card className="mt-6">
         <h2 className="font-display font-semibold text-gray-900 mb-1">Staff sign-up code</h2>
         <p className="text-sm text-gray-500 font-body mb-4">
@@ -197,8 +213,9 @@ export default function AdminSchool(_: Props) {
       <Card className="mt-6">
         <h2 className="font-display font-semibold text-gray-900 mb-2">Blockchain identity</h2>
         <p className="text-sm text-gray-500 font-body">
-          On the Hyperledger Fabric network this school is the <strong>SchoolMSP</strong> organisation. Its certificates are created when the network is set up
-          on the server (see <code>fabric/README.md</code>), not here.
+          Skill coins are recorded on Kanavoogle&apos;s Hyperledger Fabric network. Kanavoogle&apos;s issuing service (the <strong>SchoolMSP</strong> organisation)
+          signs transactions for every school it hosts. Your students&apos; wallets are kept apart by your school&apos;s wallet ID prefix
+          {form.walletPrefix ? <> (<strong>{form.walletPrefix}</strong>)</> : null}, and you only see your own students&apos; records.
         </p>
       </Card>
     </div>

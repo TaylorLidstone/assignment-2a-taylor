@@ -3,7 +3,7 @@ import type { Page } from '../types';
 import { apiGet, apiSend, ApiRequestError, selectTemplate, selectedTemplate, useApiData } from '../lib/api';
 import { Alert, Badge, Button, Card, Field, Input, PageHeader, PageStatus, Select, SKILL_OPTIONS, skillLabel, Textarea } from '../components/ui';
 import { AgentRun } from '../components/AiQuestionGenerator';
-import { AI_OFF_MESSAGE, useAiStatus } from '../lib/ai';
+import { aiBlockedReason, useAiStatus } from '../lib/ai';
 
 interface Props { setPage: (p: Page) => void; }
 
@@ -193,7 +193,7 @@ export default function TemplateEditor({ setPage }: Props) {
         }
       />
       {notice && <div className="mb-4"><Alert tone={notice.tone}>{notice.text}</Alert></div>}
-      {!editable && <div className="mb-4"><Alert tone="amber">Only the teacher who created this template (or an administrator) can change it. You can duplicate it, or assign it to your classes once it’s published.</Alert></div>}
+      {!editable && <div className="mb-4"><Alert tone="amber">Only the teacher who created this template (or a school admin) can change it. You can duplicate it, or assign it to your classes once it’s published.</Alert></div>}
       {form.locked && editable && <div className="mb-4"><Alert tone="blue">Students have already sat this assessment, so its subject and questions are fixed. You can still change the title, description and timing, or duplicate it.</Alert></div>}
 
       <fieldset disabled={!editable} className="grid lg:grid-cols-3 gap-6">
@@ -271,10 +271,10 @@ export default function TemplateEditor({ setPage }: Props) {
           {short.length > 0 && (
             <div className="mt-3 rounded-xl border border-amber-100 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-amber-900 font-body">Some rows need more approved questions before this can be published.</p>
-              <span title={ai.ready && ai.data.mode === 'off' ? AI_OFF_MESSAGE : undefined}>
+              <span title={(ai.ready ? aiBlockedReason(ai.data, 'aiQuestions') : 'Checking AI…') ?? undefined}>
                 <Button
                   className="!bg-violet-600 hover:!bg-violet-700"
-                  disabled={isNew || !ai.ready || ai.data.mode === 'off'}
+                  disabled={isNew || !ai.ready || Boolean(aiBlockedReason(ai.data, 'aiQuestions'))}
                   onClick={async () => {
                     setNotice(null);
                     try {

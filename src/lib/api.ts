@@ -48,6 +48,25 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
+// ------------------------------------------------------- school context
+
+let schoolHeader: string | null = null;
+let onSchoolChanged: (() => void) | null = null;
+
+/**
+ * The school this browser is working in, sent as X-School-Id on every
+ * request. The server refuses a request whose school doesn't match the
+ * session's, so a Kanavoogle admin's old tab can't write to the wrong school.
+ */
+export function setSchoolHeader(id: string | null) {
+  schoolHeader = id;
+}
+
+/** Called when the server says the school changed in another tab (409 school_context_changed). */
+export function setSchoolChangedHandler(handler: (() => void) | null) {
+  onSchoolChanged = handler;
+}
+
 // --------------------------------------------------------------- requests
 
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<ApiResult<T>> {
@@ -55,6 +74,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (method !== 'GET') headers['X-Requested-With'] = 'dsw'; // the server's CSRF check
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (schoolHeader) headers['X-School-Id'] = schoolHeader;
     const response = await fetch(`${API_BASE}/api${path}`, {
       method,
       signal,
@@ -70,6 +90,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     if (response.ok) return { kind: 'ok', data: json as T };
     if (response.status === 503) return { kind: 'offline', reason: json.message ?? 'The database is not reachable' };
     if (response.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
+    if (response.status === 409 && json.error === 'school_context_changed') onSchoolChanged?.();
     return { kind: 'error', error: { status: response.status, code: json.error ?? 'error', message: json.message ?? 'Request failed' } };
   } catch {
     return { kind: 'offline', reason: 'The server is not reachable' };
@@ -197,3 +218,7 @@ export const selectedTemplate = () => recall('dsw:template');
 /** A released result the student chose to view. */
 export const selectResult = (attemptId: string) => remember('dsw:result', attemptId);
 export const selectedResult = () => recall('dsw:result');
+
+/** The school a Kanavoogle admin opened from the Schools list. */
+export const selectPlatformSchool = (schoolId: string) => remember('dsw:platform-school', schoolId);
+export const selectedPlatformSchool = () => recall('dsw:platform-school');

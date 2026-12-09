@@ -17,12 +17,21 @@ export type Page =
   | 'template-editor'
   | 'item-bank'
   | 'access-logging'
-  // admin
+  // school admin
   | 'admin-overview'
   | 'admin-users'
   | 'admin-classes'
   | 'admin-school'
   | 'admin-coins'
-  | 'blockchain-ledger';
+  | 'blockchain-ledger'
+  // Kanavoogle (platform admin)
+  | 'platform-schools'
+  | 'platform-school'
+  | 'platform-plans'
+  | 'platform-usage'
+  | 'platform-starter'
+  | 'platform-audit'
+  | 'platform-ledger';
 
-export type UserRole = 'student' | 'teacher' | 'admin';
+/** school_admin runs one school; platform_admin is Kanavoogle staff (every school). */
+export type UserRole = 'student' | 'teacher' | 'school_admin' | 'platform_admin';

@@ -3,7 +3,7 @@
 import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import type { ApiError } from '../lib/api';
 
-export type Accent = 'purple' | 'orange' | 'emerald' | 'blue' | 'slate';
+export type Accent = 'purple' | 'orange' | 'emerald' | 'blue' | 'slate' | 'cyan';
 
 const accentText: Record<Accent, string> = {
   purple: 'text-purple-600',
@@ -11,6 +11,7 @@ const accentText: Record<Accent, string> = {
   emerald: 'text-emerald-600',
   blue: 'text-blue-600',
   slate: 'text-slate-600',
+  cyan: 'text-cyan-700',
 };
 
 export function PageHeader({ eyebrow, title, subtitle, accent = 'purple', actions }: { eyebrow?: string; title: string; subtitle?: ReactNode; accent?: Accent; actions?: ReactNode }) {
@@ -50,6 +51,7 @@ export function Button({ variant = 'primary', accent = 'purple', busy, children,
     emerald: 'bg-emerald-600 hover:bg-emerald-700 text-white',
     blue: 'bg-blue-600 hover:bg-blue-700 text-white',
     slate: 'bg-slate-800 hover:bg-slate-900 text-white',
+    cyan: 'bg-cyan-700 hover:bg-cyan-800 text-white',
   };
   const styles: Record<ButtonVariant, string> = {
     primary: primary[accent],

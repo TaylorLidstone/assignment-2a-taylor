@@ -18,7 +18,7 @@ interface JobItem {
 
 interface Job {
   id: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped_allowance';
   mode: 'claude' | 'offline';
   model: string | null;
   steps: AgentStep[];
@@ -55,7 +55,7 @@ export function AgentRun({ jobId, onClose, onReview }: { jobId: string; onClose:
 
   return (
     <Modal
-      title={running ? 'The AI is working…' : job?.status === 'failed' ? 'The AI stopped' : 'Questions ready for your review'}
+      title={running ? 'The AI is working…' : job?.status === 'failed' ? 'The AI stopped' : job?.status === 'stopped_allowance' ? 'The AI paused: allowance used up' : 'Questions ready for your review'}
       onClose={onClose}
       wide
       footer={
@@ -80,6 +80,13 @@ export function AgentRun({ jobId, onClose, onReview }: { jobId: string; onClose:
         <AgentTimeline steps={job?.steps ?? []} running={running} />
       </div>
       {job?.status === 'failed' && <div className="mt-4"><Alert>{job.error}</Alert></div>}
+      {job?.status === 'stopped_allowance' && (
+        <div className="mt-4">
+          <Alert tone="amber">
+            Your school&apos;s AI allowance ran out partway through, so the AI stopped. The questions it finished are kept below. It can carry on after the allowance resets next month or your school admin adds a top-up.
+          </Alert>
+        </div>
+      )}
       {!running && job && job.items.length > 0 && (
         <div className="mt-4 space-y-2">
           {[...queued, ...drafts].map((item) => (

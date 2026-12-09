@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { Page, UserRole } from '../types';
 import { apiSend, ApiRequestError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { ROLE_LABELS } from '../lib/pages';
 import { SetupPanel, SignUpPanel } from './SignUp';
 
 interface LoginPageProps {
@@ -27,11 +28,11 @@ export default function LoginPage({ setPage }: LoginPageProps) {
   const [showHelp, setShowHelp] = useState(false);
   const [view, setView] = useState<'signin' | 'signup' | 'setup'>(() => (joinCodeFromPath() ? 'signup' : 'signin'));
   const [setupRequired, setSetupRequired] = useState(false);
-  const [sample, setSample] = useState<{ password: string; accounts: { role: UserRole; name: string; email: string }[] } | null>(null);
+  const [sample, setSample] = useState<{ password: string; groups: { name: string; accounts: { role: UserRole; name: string; email: string }[] }[] } | null>(null);
   const [sampleBusy, setSampleBusy] = useState<string | null>(null);
   const offline = state.status === 'signed-out' && state.offline;
 
-  // A brand-new installation has no administrator yet: offer first-time setup.
+  // A brand-new installation has no Kanavoogle admin yet: offer first-time setup.
   useEffect(() => {
     if (offline) return;
     fetch('/api/signup/status', { headers: { Accept: 'application/json' } })
@@ -151,24 +152,31 @@ export default function LoginPage({ setPage }: LoginPageProps) {
           {sample && view === 'signin' && step === 'password' && (
             <section aria-labelledby="sample-school" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-5">
               <div className="flex items-baseline justify-between gap-3 mb-3">
-                <h2 id="sample-school" className="font-display font-semibold text-amber-900">Try the sample school</h2>
+                <h2 id="sample-school" className="font-display font-semibold text-amber-900">Try the sample schools</h2>
                 <span className="text-[11px] text-amber-700 font-body">Sample data, not for real use</span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {sample.accounts.map((account) => (
-                  <button
-                    key={account.email}
-                    onClick={() => signInAsSample(account)}
-                    disabled={sampleBusy !== null}
-                    className="rounded-xl bg-white border border-amber-200 hover:border-amber-400 hover:bg-amber-100/40 px-3 py-2.5 text-left transition-colors disabled:opacity-60"
-                  >
-                    <span className="block text-sm font-semibold text-gray-900 font-body capitalize">{sampleBusy === account.email ? 'Signing in…' : account.role}</span>
-                    <span className="block text-[11px] text-gray-500 font-body truncate">{account.name}</span>
-                  </button>
+              <div className="space-y-3">
+                {sample.groups.map((group) => (
+                  <div key={group.name}>
+                    <h3 className="text-[11px] font-mono font-semibold uppercase tracking-widest text-amber-800 mb-1.5">{group.name}</h3>
+                    <div className="grid grid-cols-3 gap-2">
+                      {group.accounts.map((account) => (
+                        <button
+                          key={account.email}
+                          onClick={() => signInAsSample(account)}
+                          disabled={sampleBusy !== null}
+                          className="rounded-xl bg-white border border-amber-200 hover:border-amber-400 hover:bg-amber-100/40 px-3 py-2.5 text-left transition-colors disabled:opacity-60"
+                        >
+                          <span className="block text-sm font-semibold text-gray-900 font-body">{sampleBusy === account.email ? 'Signing in…' : ROLE_LABELS[account.role] ?? account.role}</span>
+                          <span className="block text-[11px] text-gray-500 font-body truncate">{account.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
               <p className="text-[11px] text-amber-800 font-body mt-3">
-                Or type an email such as <code>{sample.accounts[0]?.email}</code> with the password <code>{sample.password}</code>. No 2FA for sample accounts.
+                Or type an email such as <code>{sample.groups[0]?.accounts[0]?.email}</code> with the password <code>{sample.password}</code>. No 2FA for sample accounts.
               </p>
             </section>
           )}
@@ -197,7 +205,7 @@ export default function LoginPage({ setPage }: LoginPageProps) {
                   </div>
                   {showHelp && (
                     <p className="text-sm text-gray-500 font-body bg-gray-50 border border-[#E8EAF0] rounded-xl px-4 py-3">
-                      Ask your school&apos;s Digital Skills Wallet administrator to reset it. They&apos;ll give you a temporary password, and you&apos;ll choose a new one when you sign in.
+                      Ask your school admin to reset it. They&apos;ll give you a temporary password, and you&apos;ll choose a new one when you sign in.
                     </p>
                   )}
                 </div>
@@ -240,7 +248,7 @@ export default function LoginPage({ setPage }: LoginPageProps) {
                 <button type="button" onClick={() => { setStep('password'); setError(null); }} className="w-full mt-3 text-sm text-gray-500 hover:text-gray-700 font-body">
                   Use a different account
                 </button>
-                <p className="text-xs text-gray-400 font-body mt-4 text-center">Lost your phone? Ask your administrator to reset your 2FA.</p>
+                <p className="text-xs text-gray-400 font-body mt-4 text-center">Lost your phone? Ask your school admin to reset your 2FA.</p>
               </form>
             )}
           </div>
@@ -259,10 +267,10 @@ export default function LoginPage({ setPage }: LoginPageProps) {
               <p className="text-xs text-amber-800 font-body mb-2">
                 <strong>Development:</strong> the API server isn&apos;t running, so you can&apos;t sign in. Start it with <code>pnpm dev:full</code>, or browse the screens with sample data:
               </p>
-              <div className="flex gap-2">
-                {(['student', 'teacher', 'admin'] as UserRole[]).map((role) => (
-                  <button key={role} onClick={() => enterPreview(role)} className="flex-1 text-xs font-semibold px-2 py-1.5 rounded-lg bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 capitalize">
-                    {role} preview
+              <div className="grid grid-cols-2 gap-2">
+                {(['student', 'teacher', 'school_admin', 'platform_admin'] as UserRole[]).map((role) => (
+                  <button key={role} onClick={() => enterPreview(role)} className="text-xs font-semibold px-2 py-1.5 rounded-lg bg-white border border-amber-200 text-amber-800 hover:bg-amber-100">
+                    {ROLE_LABELS[role]} preview
                   </button>
                 ))}
               </div>

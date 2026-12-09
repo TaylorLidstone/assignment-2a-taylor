@@ -25,7 +25,7 @@ import { activeStudents } from "../billing/seats";
 import { periodFor, refreshAllowance, schoolPlanSummary } from "../billing/allowance";
 import { creditsToMicros, microsToCredits } from "../billing/prices";
 import { assertEmailFree, createInvite, email as emailField, setStaffCode, text } from "./signup";
-import { loadLedgerOverview } from "./ledger";
+import { loadLedgerOverview, networkInfo } from "./ledger";
 import { ApiError } from "./data";
 import { formatDate, formatTimestamp } from "./format";
 
@@ -456,7 +456,7 @@ platformRoutes.get("/platform/ledger", ...platform, async (req, res) => {
     return;
   }
   const data = await runInSchool(chosen._id, () => loadLedgerOverview(chosen._id, typeof req.query.wallet === "string" ? req.query.wallet : undefined));
-  res.json({ schools: schools.map((s) => ({ id: s._id.toString(), name: s.name })), school: chosen._id.toString(), ...data });
+  res.json({ schools: schools.map((s) => ({ id: s._id.toString(), name: s.name })), school: chosen._id.toString(), ...data, network: networkInfo(null) });
 });
 
 // ------------------------------------------------------------- starter questions

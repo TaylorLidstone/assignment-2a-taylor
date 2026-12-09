@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Page } from './types';
-import { AuthProvider, useAuth } from './lib/auth';
+import { AuthProvider, accessOf, useAuth } from './lib/auth';
 import { canOpen, homePage, PAGES } from './lib/pages';
 import Sidebar from './components/Sidebar';
 import TopNav from './components/TopNav';
@@ -26,6 +26,13 @@ import AdminUsers from './pages/AdminUsers';
 import AdminClasses from './pages/AdminClasses';
 import AdminSchool from './pages/AdminSchool';
 import AdminCoins from './pages/AdminCoins';
+import InviteSetup, { inviteTokenFromHash } from './pages/InviteSetup';
+import PlatformSchools from './pages/platform/PlatformSchools';
+import PlatformSchool from './pages/platform/PlatformSchool';
+import PlatformPlans from './pages/platform/PlatformPlans';
+import PlatformUsage from './pages/platform/PlatformUsage';
+import PlatformStarter from './pages/platform/PlatformStarter';
+import PlatformLedger from './pages/platform/PlatformLedger';
 
 /** Shared verification links look like https://wallet.school/verify/K7Q2-M9XD-4PLA */
 function isVerifyLink() {
@@ -42,6 +49,7 @@ function Shell() {
   const { state } = useAuth();
   const [page, setPageState] = useState<Page>(() => pageFromHash() ?? 'login');
   const [publicVerify, setPublicVerify] = useState(isVerifyLink);
+  const [inviteToken, setInviteToken] = useState(inviteTokenFromHash);
 
   const setPage = (next: Page) => {
     if (next === 'public-verification' && state.status !== 'signed-in') {
@@ -63,12 +71,16 @@ function Shell() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // After sign-in (or a role change), stay on the requested page if allowed, else go home.
-  const role = state.status === 'signed-in' ? state.user.role : null;
+  // After sign-in (or a role change, or a Kanavoogle admin opening a school),
+  // stay on the requested page if allowed, else go home.
+  const access = accessOf(state);
+  const accessKey = access ? `${access.role}|${access.platform}` : null;
+  const role = access?.role ?? null;
   useEffect(() => {
-    if (role) setPageState((current) => (canOpen(role, current) ? current : homePage(role)));
+    if (access) setPageState((current) => (canOpen(access, current) ? current : homePage(access)));
     else setPageState((current) => (state.status === 'loading' ? current : 'login'));
-  }, [role, state.status]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessKey, state.status]);
 
   // A join link (/join/CODE) has done its job once someone is signed in.
   useEffect(() => {
@@ -77,10 +89,24 @@ function Shell() {
 
   // Keep the address bar in step when the app redirects (e.g. to the home page).
   useEffect(() => {
-    if (role && page !== 'login' && canOpen(role, page) && window.location.hash !== `#/${page}`) {
+    if (access && page !== 'login' && canOpen(access, page) && window.location.hash !== `#/${page}`) {
       window.history.replaceState(null, '', `#/${page}`);
     }
-  }, [role, page]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessKey, page]);
+
+  // A school admin's one-time setup link (#/setup/<token>), shown before anything else.
+  if (inviteToken) {
+    return (
+      <InviteSetup
+        token={inviteToken}
+        onDone={() => {
+          window.history.replaceState(null, '', '/');
+          setInviteToken(null);
+        }}
+      />
+    );
+  }
 
   if (publicVerify) {
     return (
@@ -110,7 +136,7 @@ function Shell() {
   // New accounts: choose a password (and staff set up 2FA) before anything else.
   if (state.user.setupRequired) return <AccountPage setPage={setPage} setup />;
 
-  const current: Page = canOpen(state.user.role, page) ? page : homePage(state.user.role);
+  const current: Page = access && canOpen(access, page) ? page : access ? homePage(access) : 'login';
 
   const renderPage = () => {
     switch (current) {
@@ -135,6 +161,13 @@ function Shell() {
       case 'admin-school': return <AdminSchool setPage={setPage} />;
       case 'admin-coins': return <AdminCoins setPage={setPage} />;
       case 'blockchain-ledger': return <LedgerOverview setPage={setPage} />;
+      case 'platform-schools': return <PlatformSchools setPage={setPage} />;
+      case 'platform-school': return <PlatformSchool setPage={setPage} />;
+      case 'platform-plans': return <PlatformPlans setPage={setPage} />;
+      case 'platform-usage': return <PlatformUsage setPage={setPage} />;
+      case 'platform-starter': return <PlatformStarter setPage={setPage} />;
+      case 'platform-ledger': return <PlatformLedger setPage={setPage} />;
+      case 'platform-audit': return <AccessLogging setPage={setPage} />;
       default: return null;
     }
   };

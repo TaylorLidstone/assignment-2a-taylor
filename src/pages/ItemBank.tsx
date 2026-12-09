@@ -3,7 +3,7 @@ import type { Page } from '../types';
 import { apiSend, ApiRequestError, useApiData } from '../lib/api';
 import { AiBadge, Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, PageStatus, Select, SKILL_OPTIONS, Textarea } from '../components/ui';
 import { AgentRun, GenerateQuestionsModal } from '../components/AiQuestionGenerator';
-import { AI_OFF_MESSAGE, useAiStatus } from '../lib/ai';
+import { aiBlockedReason, useAiStatus } from '../lib/ai';
 
 interface Props { setPage: (p: Page) => void; }
 
@@ -18,7 +18,7 @@ interface Item {
   options: { key: string; text: string }[];
   answer: { correctOption: string; modelAnswer: string; rubric: string };
   points: number;
-  source: 'teacher' | 'ai';
+  source: 'teacher' | 'ai' | 'starter';
   status: 'draft' | 'pending_review' | 'approved' | 'rejected' | 'retired';
   createdBy: string;
   reviewedBy: string;
@@ -158,6 +158,115 @@ function ItemForm({ item, subjects, onClose, onSaved }: { item: Item | null; sub
   );
 }
 
+interface StarterItem {
+  id: string;
+  subject: string;
+  skill: string;
+  skillLabel: string;
+  complexity: number;
+  type: 'multiple_choice' | 'short_response';
+  prompt: string;
+  options: { key: string; text: string }[];
+  imported: boolean;
+  newerVersion: boolean;
+}
+
+const sampleStarter: { items: StarterItem[] } = {
+  items: [
+    { id: 's1', subject: 'General Capabilities', skill: 'critical-thinking', skillLabel: 'Critical Thinking', complexity: 2, type: 'multiple_choice', prompt: 'A website claims a new drink makes you smarter. What should you check first?', options: [{ key: 'A', text: 'How many people liked the post' }, { key: 'B', text: 'Who did the research and how' }], imported: false, newerVersion: false },
+    { id: 's2', subject: 'General Capabilities', skill: 'communication', skillLabel: 'Communication', complexity: 3, type: 'short_response', prompt: 'Rewrite this message so a Year 7 student could follow it.', options: [], imported: true, newerVersion: false },
+  ],
+};
+
+/** Copies questions from the Kanavoogle starter set into this school's bank (they then wait for review). */
+function StarterImport({ onClose, onImported }: { onClose: () => void; onImported: (added: number) => void }) {
+  const starter = useApiData('/starter-items', sampleStarter);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [subject, setSubject] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const all = starter.ready ? starter.data.items : [];
+  const subjects = [...new Set(all.map((i) => i.subject))];
+  const shown = all.filter((i) => !subject || i.subject === subject);
+  const available = shown.filter((i) => !i.imported);
+
+  const toggle = (id: string) => setPicked((now) => {
+    const next = new Set(now);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+
+  const run = async (ids: string[]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiSend<{ added: number; skipped: number }>('POST', '/starter-items/import', { ids });
+      onImported(result.added);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : 'Could not import the questions');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      wide
+      title="Import starter questions"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="secondary" disabled={busy || available.length === 0} onClick={() => run(available.map((i) => i.id))}>Import all {available.length}</Button>
+          <Button accent="emerald" busy={busy} disabled={picked.size === 0} onClick={() => run([...picked])}>Import {picked.size || ''} selected</Button>
+        </>
+      }
+    >
+      <p className="text-sm text-gray-600 font-body mb-3">Kanavoogle keeps a shared set of questions for every school. Imported questions are copied into your bank and wait for a teacher to approve them, like any new question. You can edit your copy.</p>
+      {error && <Alert tone="red">{error}</Alert>}
+      {!starter.ready ? (
+        <PageStatus error={starter.error} />
+      ) : all.length === 0 ? (
+        <EmptyState title="No starter questions yet">Kanavoogle hasn't published any starter questions.</EmptyState>
+      ) : (
+        <>
+          {subjects.length > 1 && (
+            <div className="mb-3 max-w-xs">
+              <Select value={subject} onChange={(e) => setSubject(e.target.value)} aria-label="Subject">
+                <option value="">All subjects</option>
+                {subjects.map((s) => <option key={s} value={s}>{s}</option>)}
+              </Select>
+            </div>
+          )}
+          <ul className="divide-y divide-[#E8EAF0] border border-[#E8EAF0] rounded-xl max-h-[50vh] overflow-y-auto">
+            {shown.map((item) => (
+              <li key={item.id} className="px-4 py-3 flex gap-3 items-start">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  aria-label={`Import: ${item.prompt}`}
+                  disabled={item.imported}
+                  checked={item.imported || picked.has(item.id)}
+                  onChange={() => toggle(item.id)}
+                />
+                <div className="min-w-0">
+                  <p className="text-sm text-gray-900 font-body">{item.prompt}</p>
+                  <div className="flex flex-wrap gap-2 mt-1 text-xs text-gray-500 font-body items-center">
+                    <Badge>{item.skillLabel}</Badge>
+                    <span>{COMPLEXITY[item.complexity]}</span>
+                    <span>{item.type === 'multiple_choice' ? 'Multiple choice' : 'Short response'}</span>
+                    {item.imported && <Badge tone="green">{item.newerVersion ? 'In your bank · newer version available' : 'In your bank'}</Badge>}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export default function ItemBank(_: Props) {
   const [status, setStatus] = useState('');
   const [subject, setSubject] = useState('');
@@ -174,9 +283,10 @@ export default function ItemBank(_: Props) {
   const ai = useAiStatus();
   const [generating, setGenerating] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
 
   if (!items.ready && !items.error) return <PageStatus error={null} />;
-  const aiOff = ai.ready && ai.data.mode === 'off';
+  const aiBlocked = ai.ready ? aiBlockedReason(ai.data, 'aiQuestions') : 'Checking AI…';
   const d = items.data;
 
   const review = async (item: Item, decision: 'approve' | 'reject') => {
@@ -213,9 +323,10 @@ export default function ItemBank(_: Props) {
         subtitle="Questions must be approved by a teacher before the assessment engine can put them on a paper."
         actions={
           <>
-            <span title={aiOff ? AI_OFF_MESSAGE : undefined}>
-              <Button className="!bg-violet-600 hover:!bg-violet-700" disabled={!ai.ready || aiOff} onClick={() => setGenerating(true)}>✦ Generate with AI</Button>
+            <span title={aiBlocked ?? undefined}>
+              <Button className="!bg-violet-600 hover:!bg-violet-700" disabled={Boolean(aiBlocked)} onClick={() => setGenerating(true)}>✦ Generate with AI</Button>
             </span>
+            <Button variant="secondary" onClick={() => setImporting(true)}>Import starter questions</Button>
             <Button accent="emerald" onClick={() => setEditing('new')}>+ New question</Button>
           </>
         }
@@ -282,7 +393,7 @@ export default function ItemBank(_: Props) {
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-gray-400 font-body">
-                  {item.source === 'ai' ? `Drafted by AI${item.createdBy ? ` for ${item.createdBy}` : ''}` : item.createdBy ? `Added by ${item.createdBy}` : 'Starter question'} · updated {item.updated}
+                  {item.source === 'ai' ? `Drafted by AI${item.createdBy ? ` for ${item.createdBy}` : ''}` : item.source === 'starter' ? 'From the Kanavoogle starter set' : item.createdBy ? `Added by ${item.createdBy}` : 'Starter question'} · updated {item.updated}
                   {item.reviewedBy && ` · reviewed by ${item.reviewedBy}`}
                   {item.reviewComments && ` · “${item.reviewComments}”`}
                 </div>
@@ -343,6 +454,17 @@ export default function ItemBank(_: Props) {
           <p className="text-xs text-gray-500 font-body mb-3">Check that the question is accurate, fair and age-appropriate, that it really tests <strong>{reviewing.skillLabel}</strong>, and that the answer is right.{reviewing.source === 'ai' ? ' The AI has checked it, but you make the decision.' : ''}</p>
           <Field label="Comments (optional)"><Textarea value={comments} onChange={(e) => setComments(e.target.value)} rows={2} /></Field>
         </Modal>
+      )}
+      {importing && (
+        <StarterImport
+          onClose={() => setImporting(false)}
+          onImported={(added) => {
+            setImporting(false);
+            setNotice({ tone: 'green', text: added ? `${added} starter question${added === 1 ? '' : 's'} added. ${added === 1 ? 'It is' : 'They are'} waiting for a teacher to review.` : 'Those questions were already in your bank.' });
+            setStatus('pending_review');
+            items.reload();
+          }}
+        />
       )}
       {generating && ai.ready && (
         <GenerateQuestionsModal

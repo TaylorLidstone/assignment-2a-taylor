@@ -2,12 +2,15 @@ import type { Page } from '../types';
 import { useApiData } from '../lib/api';
 import { useUser } from '../lib/auth';
 import { Alert, Button, Card, PageHeader, PageStatus, Stat } from '../components/ui';
+import { PlanBanners, SAMPLE_PLAN } from '../components/PlanUsage';
+import type { SchoolPlanSummary, SchoolStatus } from './platform/shared';
 
 interface Props { setPage: (p: Page) => void; }
 
 interface Overview {
-  school: { name: string | null; configured: boolean };
+  school: { name: string | null; configured: boolean; status?: SchoolStatus };
   users: { students: number; teachers: number; admins: number };
+  plan?: SchoolPlanSummary;
   classes: number;
   publishedTemplates: number;
   pendingItems: number;
@@ -17,8 +20,9 @@ interface Overview {
 }
 
 const sample: Overview = {
-  school: { name: 'Northview Secondary College', configured: true },
+  school: { name: 'Northview Secondary College', configured: true, status: 'active' },
   users: { students: 214, teachers: 18, admins: 2 },
+  plan: SAMPLE_PLAN,
   classes: 12,
   publishedTemplates: 6,
   pendingItems: 4,
@@ -45,6 +49,7 @@ export default function AdminOverview({ setPage }: Props) {
   return (
     <div className="p-8">
       <PageHeader eyebrow="Administration" accent="blue" title={d.school.name ?? 'Welcome'} subtitle={`Signed in as ${user.firstName} ${user.lastName}`} />
+      {d.plan && <PlanBanners plan={d.plan} />}
 
       {!setupDone && (
         <Card className="mb-6">
@@ -64,8 +69,8 @@ export default function AdminOverview({ setPage }: Props) {
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <Stat label="Students" value={d.users.students} />
-        <Stat label="Teachers" value={d.users.teachers} hint={`${d.users.admins} administrator${d.users.admins === 1 ? '' : 's'}`} />
+        <Stat label="Students" value={d.users.students} hint={d.plan && d.plan.seats.licensed > 0 ? `${d.plan.seats.licensed.toLocaleString('en-AU')} seats on the ${d.plan.plan?.name ?? ''} plan` : undefined} />
+        <Stat label="Teachers" value={d.users.teachers} hint={`${d.users.admins} school admin${d.users.admins === 1 ? '' : 's'}`} />
         <Stat label="Active classes" value={d.classes} />
         <Stat label="Published assessments" value={d.publishedTemplates} />
       </div>

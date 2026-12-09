@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Page } from '../types';
 import { apiSend, ApiRequestError, useApiData } from '../lib/api';
 import { AiSuggestion, Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, PageStatus, Textarea } from '../components/ui';
-import { AI_OFF_MESSAGE, useAiStatus } from '../lib/ai';
+import { aiBlockedReason, useAiStatus } from '../lib/ai';
 
 interface Props { setPage: (p: Page) => void; }
 
@@ -63,7 +63,9 @@ function MarkingPanel({ id, onClose, onSaved }: { id: string; onClose: () => voi
   const [aiFeedback, setAiFeedback] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState<'marks' | 'feedback' | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
-  const aiBlocked = !ai.ready ? 'Checking AI…' : ai.data.mode === 'off' ? AI_OFF_MESSAGE : !ai.data.markingEnabled ? 'AI marking help is turned off. An administrator can turn it on in School Settings.' : null;
+  const optedOut = ai.ready && !ai.data.markingEnabled ? 'AI marking help is turned off. A school admin can turn it on in School Settings.' : null;
+  const marksBlocked = !ai.ready ? 'Checking AI…' : aiBlockedReason(ai.data, 'aiMarking') ?? optedOut;
+  const feedbackBlocked = !ai.ready ? 'Checking AI…' : aiBlockedReason(ai.data, 'aiFeedback') ?? optedOut;
 
   const suggestMarks = async (id: string) => {
     setAiBusy('marks');
@@ -148,11 +150,11 @@ function MarkingPanel({ id, onClose, onSaved }: { id: string; onClose: () => voi
       {!released && d.questions.some((q) => q.type === 'short_response') && (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-violet-100 bg-violet-50/50 px-4 py-3">
           <span className="text-sm text-violet-900 font-body mr-auto">AI can suggest marks against the marking guide and draft feedback. You decide what&apos;s saved.</span>
-          <span title={aiBlocked ?? undefined}>
-            <Button variant="secondary" busy={aiBusy === 'marks'} disabled={Boolean(aiBlocked) || aiBusy !== null} onClick={() => suggestMarks(d.id)}>✦ Suggest marks with AI</Button>
+          <span title={marksBlocked ?? undefined}>
+            <Button variant="secondary" busy={aiBusy === 'marks'} disabled={Boolean(marksBlocked) || aiBusy !== null} onClick={() => suggestMarks(d.id)}>✦ Suggest marks with AI</Button>
           </span>
-          <span title={aiBlocked ?? undefined}>
-            <Button variant="secondary" busy={aiBusy === 'feedback'} disabled={Boolean(aiBlocked) || aiBusy !== null} onClick={() => suggestFeedback(d.id)}>✦ Draft feedback with AI</Button>
+          <span title={feedbackBlocked ?? undefined}>
+            <Button variant="secondary" busy={aiBusy === 'feedback'} disabled={Boolean(feedbackBlocked) || aiBusy !== null} onClick={() => suggestFeedback(d.id)}>✦ Draft feedback with AI</Button>
           </span>
           {ai.ready && ai.data.mode === 'offline' && <span className="w-full text-[11px] text-amber-800 font-body">Offline demo: suggestions come from a scripted stand-in, not a real AI model.</span>}
         </div>

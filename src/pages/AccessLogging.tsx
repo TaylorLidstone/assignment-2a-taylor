@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Page } from '../types';
 import DataSourceBadge from '../components/DataSourceBadge';
 import { useApiData } from '../lib/api';
-import { useUser } from '../lib/auth';
+import { useAccess, useUser } from '../lib/auth';
 import { downloadCsv, PageStatus } from '../components/ui';
 
 interface Props { setPage: (p: Page) => void; }
@@ -32,6 +32,10 @@ const roleColor: Record<string, string> = {
   Student: 'bg-orange-50 text-orange-700',
   Teacher: 'bg-emerald-50 text-emerald-700',
   Admin: 'bg-purple-50 text-purple-700',
+  'School admin': 'bg-purple-50 text-purple-700',
+  'Kanavoogle support': 'bg-amber-50 text-amber-800',
+  Kanavoogle: 'bg-cyan-50 text-cyan-800',
+  System: 'bg-gray-100 text-gray-600',
   External: 'bg-blue-50 text-blue-700',
 };
 
@@ -46,6 +50,9 @@ type LogEntry = (typeof mockAudit.logs)[number];
 
 export default function AccessLogging({ setPage }: Props) {
   const user = useUser();
+  const access = useAccess();
+  // A Kanavoogle admin who hasn't opened a school sees Kanavoogle's own log.
+  const platformLog = access.role === 'platform_admin';
   const audit = useApiData('/audit-logs', mockAudit);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
@@ -80,10 +87,12 @@ export default function AccessLogging({ setPage }: Props) {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <div className="w-3 h-3 rounded-full bg-emerald-500"></div>
-            <span className="text-xs font-mono font-600 text-emerald-600 uppercase tracking-widest">{isStudent ? 'Your privacy' : user.role === 'admin' ? 'Administration' : 'Teaching'}</span>
+            <span className="text-xs font-mono font-600 text-emerald-600 uppercase tracking-widest">{isStudent ? 'Your privacy' : platformLog ? 'Kanavoogle' : access.role === 'school_admin' ? 'School administration' : 'Teaching'}</span>
             <DataSourceBadge source={audit.source} reason={audit.offlineReason} />
           </div>
-          <h1 className="font-display font-700 text-2xl text-gray-900">{isStudent ? 'Who accessed my data' : user.role === 'admin' ? 'Audit log' : 'Access logs'}</h1>
+          <h1 className="font-display font-700 text-2xl text-gray-900">{isStudent ? 'Who accessed my data' : platformLog ? 'Kanavoogle audit log' : access.role === 'school_admin' ? 'Audit log' : 'Access logs'}</h1>
+          {platformLog && <p className="text-xs text-gray-400 font-body">Schools added, plans and top-ups, settings, and every time Kanavoogle opened a school. Each school's own events are in that school's log.</p>}
+          {access.role === 'school_admin' && <p className="text-xs text-gray-400 font-body">Everything that happened in this school, including any visit by Kanavoogle support.</p>}
           {!isStudent && user.role === 'teacher' && <p className="text-xs text-gray-400 font-body">Your own actions, and access to records of students in your classes.</p>}
           <p className="text-sm text-gray-500 font-body mt-0.5">
             Last updated: {lastUpdated} · {logs.length} events recorded

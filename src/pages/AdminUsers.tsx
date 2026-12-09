@@ -128,7 +128,7 @@ function UserForm({ user, onClose, onSaved }: { user: UserRow | null; onClose: (
           <Select value={form.role} disabled={user?.role === 'student'} onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}>
             {(!user || user.role === 'student') && <option value="student">Student</option>}
             <option value="teacher">Teacher</option>
-            <option value="admin">Administrator</option>
+            <option value="school_admin">School admin</option>
           </Select>
         </Field>
         {form.role === 'student' && (
@@ -272,7 +272,7 @@ export default function AdminUsers({ setPage }: Props) {
             <option value="">All roles</option>
             <option value="student">Students</option>
             <option value="teacher">Teachers</option>
-            <option value="admin">Administrators</option>
+            <option value="school_admin">School admins</option>
           </Select>
           <Select value={status} onChange={(e) => setStatus(e.target.value)} className="max-w-[160px]">
             <option value="active">Active</option>
@@ -311,7 +311,7 @@ export default function AdminUsers({ setPage }: Props) {
                         <div className="text-xs text-gray-500">{u.email}{u.walletId && <span className="font-mono"> · {u.walletId}</span>}</div>
                       </td>
                       <td className="px-4 py-3">
-                        <Badge tone={u.role === 'student' ? 'orange' : u.role === 'teacher' ? 'green' : 'blue'}>{u.role === 'admin' ? 'Admin' : u.role === 'teacher' ? 'Teacher' : `Student${u.yearLevel ? ` · Yr ${u.yearLevel}` : ''}`}</Badge>
+                        <Badge tone={u.role === 'student' ? 'orange' : u.role === 'teacher' ? 'green' : 'blue'}>{u.role === 'school_admin' ? 'School admin' : u.role === 'teacher' ? 'Teacher' : `Student${u.yearLevel ? ` · Yr ${u.yearLevel}` : ''}`}</Badge>
                       </td>
                       <td className="px-4 py-3 space-x-1">
                         {u.status === 'deactivated' ? <Badge tone="gray">Deactivated</Badge> : u.locked ? <Badge tone="red">Locked</Badge> : u.mustChangePassword ? <Badge tone="amber">Not signed in yet</Badge> : <Badge tone="green">Active</Badge>}

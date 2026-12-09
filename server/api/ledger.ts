@@ -160,14 +160,19 @@ ledgerRoutes.get("/ledger/overview", requireAuth(), requireRole("school_admin"),
   const wallet = typeof req.query.wallet === "string" ? req.query.wallet : undefined;
   const schoolId = schoolIdOf(req);
   const [data, school] = await Promise.all([loadLedgerOverview(schoolId, wallet), SchoolModel.findById(schoolId, { name: 1 }).lean()]);
-  res.json({
-    ...data,
-    network: {
-      channel: ledgerChannel(),
-      chaincode: ledgerChaincode(),
-      // SchoolMSP issues coins for every school Kanavoogle hosts, this one included.
-      organisations: Object.values(LEDGER_ORGS).map((org) => ({ id: org.mspId, name: org.mspId === "SchoolMSP" ? `School issuer (for ${school?.name ?? "this school"})` : org.name, role: org.role })),
-      endorsementPolicy: "AND('SchoolMSP.peer', 'KanavoogleMSP.peer')",
-    },
-  });
+  res.json({ ...data, network: networkInfo(school?.name ?? null) });
 });
+
+/** Who runs the network. SchoolMSP issues coins for every school Kanavoogle hosts. */
+export function networkInfo(schoolName: string | null) {
+  return {
+    channel: ledgerChannel(),
+    chaincode: ledgerChaincode(),
+    organisations: Object.values(LEDGER_ORGS).map((org) => ({
+      id: org.mspId,
+      name: org.mspId === "SchoolMSP" ? (schoolName ? `School issuer (for ${schoolName} and every other school Kanavoogle hosts)` : "School issuer (run by Kanavoogle for every school it hosts)") : org.name,
+      role: org.role,
+    })),
+    endorsementPolicy: "AND('SchoolMSP.peer', 'KanavoogleMSP.peer')",
+  };
+}
