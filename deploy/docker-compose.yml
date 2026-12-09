@@ -20,6 +20,8 @@ services:
       NODE_ENV: production
       API_PORT: "4000"
       TRUST_PROXY: "1"
+      # Setup links for new school admins use this address.
+      PUBLIC_URL: https://${DOMAIN:?Set DOMAIN in deploy/.env}
       FABRIC_ORGANIZATIONS_DIR: /fabric/organizations
       FABRIC_SCHOOL_PEER_ENDPOINT: peer0.school.dsw.example:7051
       FABRIC_KANAVOOGLE_PEER_ENDPOINT: peer0.kanavoogle.dsw.example:7051

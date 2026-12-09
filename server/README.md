@@ -8,17 +8,20 @@ that does, plus a small API the React screens in `src/` call.
 server/
   index.ts      Express server: security headers, /api routes, the built app in production,
                 and the background ledger retry loop
-  api/          Routes, one file per area (auth, admin, teaching, assessments, students,
-                teacher, public, ledger, ai)
+  api/          Routes, one file per area (auth, signup, admin, teaching, assessments, students,
+                teacher, public, ledger, ai, starter, and platform for Kanavoogle admins)
   ai/           The AI assistant: question author + validator agents, marking and
                 feedback suggestions, and the labelled offline stand-in
-  auth/         Sessions, role checks, rate limiting
+  auth/         Sessions, role checks, the request's school (resolveTenant), rate limiting
+  tenancy/      Keeping schools apart: inSchool, findInSchool, assertIdsInSchool, runInSchool
+  billing/      Plans, Claude prices, metering, the monthly AI allowance, seats
   assessment/   The assessment engine (seeded papers, marking) and coin/achievement issuing
   db/           MongoDB connection, constants and Mongoose models
   ledger/       Fabric Gateway client: skillcoin contract, MongoDB→ledger sync, block reader
   security/     Password hashing (scrypt), TOTP 2FA, encryption of 2FA secrets (AES-256-GCM)
-  scripts/      Command-line tools: create admin, starter questions, sample school, indexes,
-                ledger sync and audit
+  scripts/      Command-line tools: create admin, starter questions, sample schools, indexes,
+                the multi-school migration, ledger sync and audit
+  tests/        API tests that run the real server in-process (pnpm test:schools, test:migration, test:ai)
 ```
 
 Nothing in `src/` may import from `server/`. This folder uses database
@@ -39,15 +42,20 @@ them to the browser.
 
 ## Security
 
-- **Sign-in:** email + password (scrypt). Staff (teachers, admins) must also
+- **Sign-in:** email + password (scrypt). Staff (teachers, school admins and Kanavoogle admins) must also
   use a TOTP authenticator app; their secrets are encrypted with a key derived
   from `APP_SECRET`. New accounts and admin resets get a temporary password
   that must be changed at first sign-in.
 - **Sign-up:** only with a join code. Class codes (8 characters, 40 random
   bits) enrol a student in that class; the staff code (12 characters, stored
   encrypted) creates a teacher, who must then set up 2FA. Either can be turned
-  off or replaced at any time. The first administrator needs the one-time setup
-  code printed in the server log, which stops working once an admin exists.
+  off or replaced at any time. Staff codes are found by an HMAC of the code
+  (keyed from `APP_SECRET`), so the code itself is never searched in plain text.
+  The first Kanavoogle admin needs the one-time setup code printed in the
+  server log, which stops working once one exists. A school admin joins with
+  a setup link from a Kanavoogle admin: 32 random bytes after the `#` (so it
+  never reaches server logs), stored only as a SHA-256 hash, valid 7 days and
+  used once.
 - **Sessions:** a random token in an `HttpOnly`, `SameSite=Strict` cookie
   (`Secure` in production); only its SHA-256 hash is stored (`sessions`
   collection, expires after 12 hours). A new token is issued after the second
@@ -58,14 +66,107 @@ them to the browser.
   browser won't send cross-site without a CORS preflight this server never allows.
 - **Headers:** CSP, `X-Frame-Options: DENY`, `nosniff`, HSTS behind HTTPS,
   `Cache-Control: no-store` on the API.
-- **Access rules:** every route checks the role. Teachers see only their
-  classes, and individual results only with the student's consent. Admins
-  can see everything (oversight). Every view of a student's data, and every
-  change, is written to the hash-chained audit log; students see entries about themselves.
+- **Access rules:** every route checks the role and the school (see below).
+  Teachers see only their classes, and individual results only with the
+  student's consent. School admins can see everything in their school
+  (oversight). Every view of a student's data, and every change, is written to
+  the school's hash-chained audit log; students see entries about themselves.
 - **Sample school:** accounts made by `pnpm sample:school` are flagged `sample`.
   They skip 2FA and use `password123`, so they only work while sample mode is
   on (`SAMPLE_SCHOOL=on`, or unset outside production). With it off they are
   refused at sign-in and their sessions end.
+
+## Schools and Kanavoogle (`tenancy/`)
+
+One installation serves many schools. Roles are `student`, `teacher`,
+`school_admin` and `platform_admin` (a **Kanavoogle admin**, who has no school).
+
+**Every school-owned record has a `school` field**: users (except Kanavoogle
+admins), classes, questions, templates, attempts, wallet events,
+achievements, consents, verification links, teacher notes, AI jobs and audit
+entries. Three layers keep schools apart:
+
+1. **The request's school.** `resolveTenant` (after `loadSession`) sets
+   `req.tenant`: a school user's own school, or the school a Kanavoogle admin
+   has opened with `POST /api/platform/act-as { schoolId, reason }`. While
+   acting, the browser sends `X-School-Id` with every request; a mismatch is
+   `409 school_context_changed` (another tab switched school), or 403 for
+   school users. School routes without a school are `400 school_required`.
+   The school is also kept in AsyncLocalStorage (`runInSchool`) for
+   background jobs. A suspended school, or one whose trial has ended, is
+   read-only; a closed school can't sign in.
+2. **Helpers** (`tenancy/scope.ts`): build filters with `inSchool(req, {...})`;
+   load by id with `findInSchool(Model, id, req)`, which answers 404 for a
+   record in another school (so it doesn't reveal that it exists); check ids
+   from a request body with `assertIdsInSchool(Model, ids, schoolId)`.
+   New records get `school: schoolIdOf(req)`.
+3. **A guard on the models** (`db/plugins/tenant-scoped.ts`): any query,
+   update, delete, count or aggregate on those models **throws** unless its
+   filter names the school (an id, `$eq` or `$in`), or names a different
+   school from the request's. A deliberately platform-wide query (sign-in by
+   email, code lookups, ledger sync, Kanavoogle dashboards) says why:
+
+   ```ts
+   UserModel.findOne({ email }).setOptions({ platformWide: "sign-in by email" });
+   UserModel.updateOne(filter, update, platformWide("own account"));
+   ```
+
+   Delete a loaded document with `Model.deleteOne({ _id, school })`, not
+   `doc.deleteOne()` (which has no school in its filter). `TENANT_GUARD=warn`
+   logs instead of throwing, only for finding call sites in development; it
+   is ignored in production.
+
+**Kanavoogle admins** use `/api/platform/*` (`requirePlatformAdmin`). Acting
+in a school, they count as its school admin for permission checks, and every
+action is written to the school's audit log labelled as Kanavoogle support
+(the school can see it) as well as to Kanavoogle's own log.
+
+**Audit log**: one hash chain per school plus a `platform` chain for
+Kanavoogle's actions. Normal checks verify only entries added since the last
+checkpoint (`AuditCheckpoint`); `verifyAuditChain(chain, { full: true })`
+re-checks everything. Entries from before the multi-school version stay
+valid as the start of the migrated school's chain.
+
+**Upgrading an old database**: `pnpm db:migrate-multi-school --dry-run`, then
+`--yes` (back up first). The server refuses to start on a single-school
+database until this has run.
+
+## Plans, credits and metering (`billing/`)
+
+- **Plans** (`PlanModel`, edited by Kanavoogle admins): price per student per
+  year (AUD cents), `includedMonthlyCredits` + `includedCreditsPerSeat`, a
+  top-up pack, default and grace seats, trial days, `features` (`aiQuestions`,
+  `aiMarking`, `aiFeedback`) and `aiLimits` (`maxItemsPerJob`,
+  `dailyJobsPerUser`). A school copies its plan's price and features when it
+  starts.
+- **Credits**: 1 credit = US$0.01 of Claude cost. Amounts are stored as whole
+  millionths of a dollar (micros), so rounding can't drift. The school's `ai`
+  counters (`allowanceMicros`, `usedMicros`, `topUpMicros`, `reservedMicros`,
+  `period` = the month in the school's time zone) are for fast enforcement; the
+  append-only `AiUsage` records are the source of truth, with
+  `AiUsageMonthly` totals for dashboards.
+- **Prices** (`billing/prices.ts`, `PRICE_VERSION`): US$ per million tokens
+  for input, output, cache reads and cache writes, per model. Each response
+  is priced at the model that actually answered (refusal fallbacks
+  included); an unknown model is priced at the most expensive row and logged.
+- **Metering** (`billing/metering.ts`): `meteredClient(client, { schoolId,
+  userId, feature, jobId })` wraps the Claude client. After every response it
+  records an `AiUsage` entry, adds to the month's totals and charges the
+  school (allowance first, then top-ups) in one atomic update. The offline
+  demo records a cost of 0.
+- **Limits** (`billing/allowance.ts`): `assertAiAvailable(req, feature, min)`
+  checks the school's status, the plan's features, the school's AI marking
+  opt-in and the balance: `402 ai_allowance_exhausted`, `403
+  feature_not_in_plan` or `403 school_suspended`. Question jobs **reserve**
+  credits first, check before each Claude call, and if the money runs out stop
+  as `stopped_allowance`, keeping the questions already paid for. The month
+  rolls over (a fresh allowance) the first time AI is used in a new month,
+  exactly once.
+- **Seats** (`billing/seats.ts`): active students may not exceed licensed
+  plus grace seats (`409 seat_limit_reached`), checked on sign-up, when an
+  admin creates or reactivates a student.
+- **Top-ups** (`CreditTopUp`, append-only) are added by Kanavoogle admins and
+  carry over until used.
 
 ## How the screens get their data
 
@@ -83,19 +184,20 @@ Changes (POST/PUT/PATCH/DELETE) need the `X-Requested-With: dsw` header.
 | Area | Routes | Who |
 | --- | --- | --- |
 | Health | `GET /health` | anyone |
-| Sign-up | `GET /signup/status`, `POST /signup/setup` (first admin, needs the setup code from the log), `POST /signup/lookup`, `POST /signup` (with a class or staff code), `POST /me/classes/join` | anyone / student |
-| Join codes | `POST /classes/:id/join-code` (teacher of the class, admin), `POST /admin/school/staff-code` (admin) | staff |
+| Sign-up | `GET /signup/status`, `POST /signup/setup` (first Kanavoogle admin, needs the setup code from the log), `GET/POST /signup/invite/:token` (a school admin's setup link), `POST /signup/lookup`, `POST /signup` (with a class or staff code), `POST /me/classes/join` | anyone / student |
+| Join codes | `POST /classes/:id/join-code` (teacher of the class, school admin), `POST /admin/school/staff-code` (school admin) | staff |
 | Sign-in | `POST /auth/login`, `POST /auth/2fa/verify`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/enable` | anyone / signed in |
 | Public verification | `GET /verify/:code` | anyone (rate-limited, audit-logged) |
 | Student | `GET /me/dashboard`, `/me/wallet`, `/me/results/latest?attempt=`, `/me/assessments`; `POST /me/assessments/:templateId/start`; `GET /me/attempts/:id`; `PUT /me/attempts/:id/responses`; `POST /me/attempts/:id/submit`; `GET/POST /me/consents`, `DELETE /me/consents/:id`; `GET/POST /me/verification-links`, `POST /me/verification-links/:id/revoke` | student (own data only) |
-| Results | `GET /classes/current/results?classId=`, `GET /students/:walletId/profile`, `POST /students/:walletId/notes` | teacher (own classes, with consent), admin |
-| Question bank | `GET /items`, `POST /items`, `PUT /items/:id`, `POST /items/:id/review`, `POST /items/:id/retire` | teacher, admin |
-| Templates | `GET /templates`, `GET/PUT /templates/:id`, `POST /templates`, `POST /templates/:id/status`, `POST /templates/:id/duplicate`, `PUT/DELETE /templates/:id/assignments/:classId` | teacher (own templates and classes), admin |
-| Marking | `GET /marking`, `GET/POST /marking/:id`, `POST /marking/release` | teacher (own classes), admin |
-| AI | `GET /ai/status`; `POST /ai/item-jobs`, `POST /ai/templates/:id/fill` (both return `202 { jobId }`); `GET /ai/jobs`, `GET /ai/jobs/:id`; `POST /marking/:id/ai-suggest`, `POST /marking/:id/ai-feedback` (only with the school's AI marking setting on; never save) | teacher, admin |
-| Audit log | `GET /audit-logs` | everyone, filtered by role |
-| Administration | `GET /admin/overview`; `GET/PUT /admin/school`; `GET/POST /admin/users`, `PATCH /admin/users/:id`, `POST /admin/users/:id/{reset-password,reset-2fa,unlock,sign-out}`; `GET/POST /admin/classes`, `PUT /admin/classes/:id`; `GET /admin/wallet-events`, `POST /admin/wallet-events/:id/revoke`, `POST /admin/ledger/sync` | admin |
-| Blockchain | `GET /ledger/overview?wallet=` | admin |
+| Results | `GET /classes/current/results?classId=`, `GET /students/:walletId/profile`, `POST /students/:walletId/notes` | teacher (own classes, with consent), school admin |
+| Question bank | `GET /items`, `POST /items`, `PUT /items/:id`, `POST /items/:id/review`, `POST /items/:id/retire`; `GET /starter-items`, `POST /starter-items/import` (copy Kanavoogle starter questions into the school's bank, pending review) | teacher, school admin |
+| Templates | `GET /templates`, `GET/PUT /templates/:id`, `POST /templates`, `POST /templates/:id/status`, `POST /templates/:id/duplicate`, `PUT/DELETE /templates/:id/assignments/:classId` | teacher (own templates and classes), school admin |
+| Marking | `GET /marking`, `GET/POST /marking/:id`, `POST /marking/release` | teacher (own classes), school admin |
+| AI | `GET /ai/status` (mode, models, the plan's features and the allowance); `POST /ai/item-jobs`, `POST /ai/templates/:id/fill` (both return `202 { jobId }`); `GET /ai/jobs`, `GET /ai/jobs/:id`; `POST /marking/:id/ai-suggest`, `POST /marking/:id/ai-feedback` (only with the school's AI marking setting on; never save). All metered; `402` when the allowance is used up | teacher, school admin |
+| Audit log | `GET /audit-logs` | everyone, filtered by role (Kanavoogle admins: the platform chain) |
+| Administration | `GET /admin/overview` and `GET/PUT /admin/school` (both include the school's `plan`: seats, credits, reset date); `GET/POST /admin/users`, `PATCH /admin/users/:id`, `POST /admin/users/:id/{reset-password,reset-2fa,unlock,sign-out}`; `GET/POST /admin/classes`, `PUT /admin/classes/:id`; `GET /admin/wallet-events`, `POST /admin/wallet-events/:id/revoke`, `POST /admin/ledger/sync` | school admin |
+| Blockchain | `GET /ledger/overview?wallet=` (the school's own wallets and transactions) | school admin |
+| Kanavoogle | `GET /platform/overview`; `GET/POST /platform/schools`, `GET/PUT /platform/schools/:id` (plan, seats, status), `POST /platform/schools/:id/invites`, `POST /platform/schools/:id/invites/:inviteId/revoke`, `POST /platform/schools/:id/top-ups`; `POST/DELETE /platform/act-as`; `GET/POST /platform/plans`, `PUT /platform/plans/:id`; `GET /platform/usage` (cost, revenue, margin by school, feature and model); `GET/PUT /platform/settings` (exchange rate); `GET/POST /platform/starter-items`, `PUT /platform/starter-items/:id`; `GET /platform/ledger` (the whole chain) | Kanavoogle admin |
 
 ## The assessment workflow
 
@@ -126,6 +228,12 @@ agent caches its system prompt and its growing conversation, so each turn
 re-reads earlier turns at the cache rate. Claude API errors are written to the
 server log; teachers see a plain-words message.
 
+**Models** (`modelFor(feature)`): `AI_MODEL` writes questions (default Claude
+Opus 5.5), `AI_VALIDATOR_MODEL` checks them (default: the same) and
+`AI_MARKING_MODEL` suggests marks and drafts feedback (default Claude Sonnet
+5.5, about half the price). Every call goes through `meteredClient`, so it is
+priced and charged to the school (see *Plans, credits and metering*).
+
 `pnpm test:ai` checks the Claude code paths (tool loop, validator, revision,
 refusals, cut-off answers, fallbacks, marking and feedback) against a scripted
 stand-in for the Claude client, so it needs MongoDB but no API key.
@@ -151,20 +259,23 @@ question, marking guide, model answer and answer text, with no name, email or
 wallet ID, only when an admin has turned on `school.aiMarkingEnabled`, and
 they never save anything.
 
-Limits: one running job per teacher, `AI_DAILY_JOBS` per day (default 20),
-`AI_MAX_ITEMS_PER_JOB` (default 10), and a per-user rate limit on marking
-suggestions. Every AI action is audit-logged.
+Limits: one running job per teacher, the plan's jobs per teacher per day and
+questions per job (`AI_DAILY_JOBS`, default 20, and `AI_MAX_ITEMS_PER_JOB`,
+default 10, when the plan sets none), a per-user rate limit on marking
+suggestions, and the school's monthly allowance. Every AI action is audit-logged.
 
-Using the data layer from new routes:
+Using the data layer from new routes (always within the request's school):
 
 ```ts
 import { UserModel, skillSummary, walletBalances, hasConsent } from "../db";
+import { inSchool, schoolIdOf } from "../tenancy/scope";
 import { getLedgerWallet } from "../ledger";
 
-const student = await UserModel.findOne({ walletId: "KGSC-2026-AW-8398" });
-const profile = await skillSummary({ student: student!._id }); // [{ skill, percent, ... }]
-const coins = await walletBalances(student!._id);              // [{ skill, coins }]
-const onChain = await getLedgerWallet(student!.walletId!);     // balances and entries on the ledger
+const school = schoolIdOf(req);
+const student = await UserModel.findOne(inSchool(req, { walletId: "RVS-2026-MC-4821" }));
+const profile = await skillSummary({ school, student: student!._id }); // [{ skill, percent, ... }]
+const coins = await walletBalances(student!._id, school);             // [{ skill, coins }]
+const onChain = await getLedgerWallet(student!.walletId!);            // balances and entries on the ledger
 ```
 
 ## Database collections (`db/`)
@@ -176,8 +287,8 @@ validates against that list.
 
 | Collection | Model | What it holds | Rules enforced |
 | --- | --- | --- | --- |
-| `users` | `UserModel` | Students, teachers and admins; 2FA settings; public keys | Unique email and wallet ID. `passwordHash` and the 2FA secret are never returned unless explicitly selected, and are always removed from JSON |
-| `school` | `SchoolModel` | The school's name, year, term and wallet ID prefix (set in School Settings) | One document |
+| `users` | `UserModel` | Students, teachers, school admins and Kanavoogle admins; 2FA settings; public keys | Unique email and wallet ID across all schools. `school` required except for Kanavoogle admins. `passwordHash` and the 2FA secret are never returned unless explicitly selected, and are always removed from JSON |
+| `school` | `SchoolModel` | Each school: name, year, term, wallet ID prefix, status (setup, trial, active, suspended, closed), subscription (plan, seats, price), plan features, AI allowance counters, staff code (encrypted, plus its lookup hash) | Unique wallet ID prefix, locked once wallets exist |
 | `sessions` | `SessionModel` | Signed-in sessions (SHA-256 of the cookie token), with IP and browser | TTL index removes expired sessions |
 | `classes` | `ClassGroupModel` | Teaching groups (subject, year, term, teachers, students) | At least one teacher |
 | `assessmenttemplates` | `AssessmentTemplateModel` | Teacher-defined, subject-linked assessments with a **blueprint** (how many items of each skill and complexity to draw) and class assignments with due dates | Blueprint skills must be template skills. A published template needs a blueprint. Text index for search |
@@ -188,18 +299,27 @@ validates against that list.
 | `verificationlinks` | `VerificationLinkModel` | Student-created public verification links that show **only the skills the student picked** | Short codes like `K7Q2-M9XD-4PLA`; only their SHA-256 hash is stored. Revoked or expired links don't resolve |
 | `consents` | `ConsentModel` | A student's permission for a teacher to see their individual results | One active consent per student, teacher and scope. Revoking keeps the record |
 | `teachernotes` | `TeacherNoteModel` | Teacher notes on a student's progress | |
-| `auditlogs` | `AuditLogModel` | Logins, data access, admin actions and coin issuance, including entries students can see ("who viewed my data") | **Append-only and hash-chained.** Write with `appendAuditLog()` and check with `verifyAuditChain()` |
+| `auditlogs` | `AuditLogModel` | Logins, data access, admin actions and coin issuance, including entries students can see ("who viewed my data") | **Append-only and hash-chained**, one chain per school plus Kanavoogle's. Write with `appendAuditLog()` and check with `verifyAuditChain(chain)` |
+| `auditcheckpoints` | `AuditCheckpointModel` | The last verified entry of each chain, so checks only read what's new | |
+| `plans` | `PlanModel` | Kanavoogle's plans: price, AI allowance, features, limits | Unique code |
+| `aiusages` | `AiUsageModel` | One record per Claude response: school, user, feature, requested and served model, tokens, cost in micros, price version | **Append-only** |
+| `aiusagemonthly` | `AiUsageMonthlyModel` | Running totals per school, month, feature and model | |
+| `credittopups` | `CreditTopUpModel` | AI credits Kanavoogle added to a school | **Append-only** |
+| `schoolinvites` | `SchoolInviteModel` | Setup links for school admins (SHA-256 of the token only) | Expire after 7 days; used once |
+| `starteritems` | `StarterItemModel` | Kanavoogle's shared starter questions | Schools import copies; an index stops the same one being imported twice |
+| `platformsettings` | `PlatformSettingsModel` | The A$/US$ exchange rate for dashboards, the default plan | One document |
+| `aijobs` | `AiJobModel` | Question-generation runs, their steps, reserved credits and results | Belongs to a school |
 
 ### Database helper functions
 
 | Function | Use |
 | --- | --- |
 | `connectToDatabase()` / `disconnectFromDatabase()` | Open or reuse the connection pool. Close it in scripts |
-| `skillSummary({ student \| classGroup \| template })` | Per-skill score and % across released attempts (skills radar, class averages) |
-| `walletBalances(studentId)` | Coins per skill (issued minus revoked) |
-| `hasConsent(student, teacher, scope)` | Check consent before showing individual data |
-| `createVerificationLink({...})` / `resolveVerificationToken(code)` | Create a shareable link (returns its code once); look one up and count the view |
-| `appendAuditLog({...})` / `verifyAuditChain()` | Add to the tamper-evident log; check it hasn't been altered |
+| `skillSummary({ school, student \| classGroup \| template })` | Per-skill score and % across released attempts (skills radar, class averages) |
+| `walletBalances(studentId, school)` | Coins per skill (issued minus revoked) |
+| `hasConsent(school, student, teacher, scope)` | Check consent before showing individual data |
+| `createVerificationLink({ school, ... })` / `resolveVerificationToken(code)` | Create a shareable link (returns its code once); look one up and count the view |
+| `appendAuditLog({ school, ... })` / `verifyAuditChain(chain, { full })` | Add to a school's (or Kanavoogle's) tamper-evident log; check it hasn't been altered |
 | `hashPassword()` / `verifyPassword()` (`security/password.ts`) | scrypt password hashing (OWASP parameters) |
 
 ## Design notes

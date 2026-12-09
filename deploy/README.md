@@ -83,48 +83,66 @@ Caddy gets the HTTPS certificate on first start (it needs ports 80 and 443
 reachable from the internet). The health check should report
 `"status":"ok"` with MongoDB and Fabric both `ok`.
 
-## 6. Set up the school and the first administrator
+## 6. Set up Kanavoogle, then add schools
 
-While there is no administrator, the app prints a one-time **setup code** in
-its log:
+**The first Kanavoogle admin.** While there is no Kanavoogle admin, the app
+prints a one-time **setup code** in its log:
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs app | grep -A1 "setup code"
 ```
 
-Open your domain in a browser. It shows **Set up your school**: enter the
-setup code, the school's name and your own details. You're signed in as the
-first administrator and asked to set up two-factor authentication. Only
-someone who can read the server's log can do this, and it works once.
+Open your domain in a browser. It shows **Set up Kanavoogle**: enter the
+setup code and your own details. You're signed in as the first Kanavoogle
+admin and asked to set up two-factor authentication. Only someone who can
+read the server's log can do this, and it works once.
 
-(Prefer the command line? `create-admin.ts --email ... --first ... --last ...`
-in the app container does the same and prints a temporary password.)
+(Prefer the command line? In the app container,
+`node_modules/.bin/tsx server/scripts/create-admin.ts --platform --email ... --first ... --last ...`
+does the same and prints a temporary password.)
 
-Everything else happens in the web app, under **Administration**:
+**Plans.** Under **Kanavoogle → Plans**, create at least one plan: price per
+student per year, the monthly AI allowance (credits, plus credits per seat),
+the AI features it includes, and limits per teacher. Every school is on a plan.
 
-1. **School Settings**: name, year, term, wallet ID prefix, and the **staff
-   sign-up code**.
+**Each new school.** Under **Kanavoogle → Schools → Add school**, enter the
+school's name, a unique wallet ID prefix (2–6 letters), its plan and seats, and
+the school admin's name and email. The app shows a **setup link**, once. Send
+it to the school admin; it works once, for 7 days. (There is no email
+service, so you send it yourself. A new link can be made from the school's
+page, which cancels the old one.)
+
+**The school admin** opens the link, chooses a password, sets up 2FA, and
+does the rest in the web app under **Administration**:
+
+1. **School Settings**: name, year, term, and the **staff sign-up code**.
+   The wallet ID prefix is locked once the first wallet is issued.
 2. **People**, either way:
    - **They sign up themselves.** Turn on the staff code and give it to
      teachers; each class has a **class code** (shown to its teachers on Class
      Results) that students use to sign up and join that class, or a share
      link like `https://your-domain/join/K7Q2-M9XD`. Codes can be turned off
      or replaced at any time.
-   - **You create them.** **Users** → create accounts one at a time or paste a
+   - **The school admin creates them.** **Users** → create accounts one at a time or paste a
      list from a spreadsheet. Each gets a temporary password (shown once).
 3. **Classes**: create classes and choose their teachers (students who sign up
    with a class code are enrolled automatically).
 
-Teachers then use **Question Bank** (approve questions), **Assessment
+Teachers then use **Question Bank** (approve or import questions), **Assessment
 Templates** (build and assign an assessment) and **Marking & Release**.
 
-Optional: load a starter set of 28 questions (four per skill, pending a
-teacher's approval):
+Optional: load the shared starter set of 28 questions (four per skill), which
+schools can import into their own bank from the Question Bank:
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env exec app \
   node_modules/.bin/tsx server/scripts/starter-items.ts
 ```
+
+**Helping a school.** A Kanavoogle admin can open any school as its admin
+(**Open as admin**, with a reason). A banner shows while they do; every
+action is written to the school's audit log, where the school can see it, and
+to Kanavoogle's.
 
 ## 7. Backups
 
@@ -146,11 +164,12 @@ encrypted offsite storage). To restore the database: `mongodb/restore.sh <archiv
 `pnpm ledger:verify` compares every student's coins and assessment
 fingerprints on the ledger with the database. It is read-only, so it is safe to run
 any time, or nightly from cron. It exits with an error if anything doesn't
-match. Add `--probe` to also confirm that Kanavoogle can't issue coins.
+match. Add `--probe` to also confirm that Kanavoogle can't issue coins, and
+`--school <prefix>` to check one school.
 
 Skill coins are written to the ledger automatically when results are
 released, and retried every 5 minutes if the network was unavailable.
-Administrators can see the status of each coin under **Skill Coins**.
+School admins can see the status of each coin under **Skill Coins**.
 
 ## 9. The AI assistant (optional)
 
@@ -162,17 +181,28 @@ With `ANTHROPIC_API_KEY` in `deploy/.env` (then `up -d` again), teachers get:
   one, and failures are revised once. They arrive as **Needs review** (or as
   drafts if they still fail): nothing is used until a teacher approves it.
 - **✦ Suggest marks** and **✦ Draft feedback** in Marking & Release, but only
-  once an administrator turns on **School Settings → AI assistant → Let
+  once a school admin turns on **School Settings → AI assistant → Let
   teachers use AI when marking**. Written answers are then sent to the AI
   provider (Anthropic) with no name, email or wallet ID. The teacher still
   decides every mark, and nothing is saved until they save it.
 
 The key stays on the server; browsers never see it. Each request is in the
-audit log. Limits: `AI_DAILY_JOBS` (question-generation runs per teacher per
-day, default 20) and `AI_MAX_ITEMS_PER_JOB` (default 10). `AI_MODEL` picks the
-model. The app needs outbound HTTPS to `api.anthropic.com`.
+audit log. The app needs outbound HTTPS to `api.anthropic.com`.
 
-## 10. A sample school (demo servers only)
+**Costs.** Every Claude response is metered (tokens, the model that answered,
+cost) and charged to the school's monthly AI allowance, then to any top-up
+credits. When both run out, AI pauses for that school until next month or a
+top-up (**Kanavoogle → Schools → the school → Add top-up**). **Kanavoogle → AI
+usage & revenue** shows cost, revenue and margin per school. Prices are in
+`server/billing/prices.ts`; check them against your Anthropic invoices.
+
+Models: `AI_MODEL` writes questions (default: Opus), `AI_VALIDATOR_MODEL`
+checks them (default: the same) and `AI_MARKING_MODEL` suggests marks and drafts
+feedback (default: Sonnet, which costs about half as much). The plan's limits
+per teacher apply first; `AI_DAILY_JOBS` (default 20) and `AI_MAX_ITEMS_PER_JOB`
+(default 10) are used when a plan sets none.
+
+## 10. Sample schools (demo servers only)
 
 For a server that exists only to show the product: set `SAMPLE_SCHOOL=on` in
 `deploy/.env`, start the app on an empty database, then
@@ -182,7 +212,9 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env exec app \
   node_modules/.bin/tsx server/scripts/sample-school.ts --i-understand
 ```
 
-The sample accounts (`admin@`, `teacher@` and `student@sample.school`) use
+It builds Kanavoogle (`admin@kanavoogle.com`) with two sample schools,
+Riverside (`schooladmin@`, `teacher@` and `student@sample.school`) and
+Bayview (the same at `bayview.sample.school`). The sample accounts use
 `password123` and skip 2FA, and the sign-in page shows one-click buttons for
 them. They stop working as soon as `SAMPLE_SCHOOL` is removed. **Never turn
 this on for a real school.** See `docs/DEMO.md`.
@@ -198,6 +230,27 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 
 Database changes are applied automatically (indexes are created at start-up).
 
+### Upgrading from a single-school version
+
+Versions before Kanavoogle hosted several schools kept one school per
+database. The new version refuses to start on such a database until it has
+been migrated:
+
+```bash
+deploy/backup.sh /srv/dsw-backups          # back up first
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env run --rm app \
+  node_modules/.bin/tsx server/scripts/migrate-multi-school.ts --dry-run   # shows what would change
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env run --rm app \
+  node_modules/.bin/tsx server/scripts/migrate-multi-school.ts --yes
+```
+
+The migration gives every record the school's id, turns the old
+administrators into school admins, puts the school on a Standard plan with
+seats for its current students, and keeps the old audit log as the start of
+the school's chain. It is safe to run twice. Then create the first Kanavoogle
+admin (`create-admin.ts --platform ...`) and check the school's plan under
+**Kanavoogle → Schools**.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -207,5 +260,7 @@ Database changes are applied automatically (indexes are created at start-up).
 | Health check: `fabric: ok: false` | `pnpm fabric:status`; check `APP_UID`/`APP_GID` match the owner of `fabric/organizations` |
 | A staff member lost their phone | Admin → Users → **Reset 2FA**. They set it up again at next sign-in. |
 | Someone forgot their password | Admin → Users → **Reset password** gives a new temporary password. |
-| The only admin is locked out | Run `create-admin.ts --email <their email> --reset-password` in the app container (as in step 6). |
-| `APP_SECRET` was lost | Set a new one; every staff member then needs their 2FA reset by an admin. |
+| An admin is locked out | Run `create-admin.ts --email <their email> --reset-password` in the app container (as in step 6). Works for Kanavoogle and school admins. |
+| `APP_SECRET` was lost | Set a new one; every staff member then needs their 2FA reset by an admin, and each school's staff code must be regenerated. |
+| The app won't start: "This database is from the single-school version of the app" | See *Upgrading from a single-school version* above. |
+| A school's AI buttons say the allowance is used up | Add a top-up for the school, or wait for the monthly reset. |

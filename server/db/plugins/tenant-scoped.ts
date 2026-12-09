@@ -13,7 +13,8 @@ import { contextSchool } from "../../tenancy/context";
  *   UserModel.findOne({ email }).setOptions({ platformWide: "sign-in by email" })
  *
  * The guard also refuses a query for a different school than the request's.
- * TENANT_GUARD=warn logs instead of throwing (only for finding call sites).
+ * TENANT_GUARD=warn logs instead of throwing (only for finding call sites;
+ * ignored in production).
  */
 type Filter = Record<string, unknown> | null | undefined;
 
@@ -45,7 +46,8 @@ export function schoolsInFilter(filter: Filter): string[] | null {
 
 function violation(model: string, what: string) {
   const message = `[tenancy] ${model}: ${what}. Add { school } to the filter, or opt out with setOptions({ platformWide: "<reason>" }).`;
-  if (process.env.TENANT_GUARD === "warn") {
+  // Never relaxed in production, whatever the setting says.
+  if (process.env.TENANT_GUARD === "warn" && process.env.NODE_ENV !== "production") {
     console.warn(message);
     return;
   }

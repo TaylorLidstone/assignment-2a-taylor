@@ -55,7 +55,7 @@ export function PlanUsageCard({ plan }: { plan: SchoolPlanSummary }) {
             <AllowanceBar used={plan.ai.usedCredits} allowance={plan.ai.allowanceCredits} topUp={plan.ai.topUpCredits} available={plan.ai.availableCredits} />
           </div>
           <p className="text-[11px] text-gray-500 font-body mt-1">
-            The allowance resets on {longDate(plan.ai.resetsOn)}. Top-up credits are used after the allowance and last until the end of your subscription year.
+            The allowance resets on {longDate(plan.ai.resetsOn)}. Top-up credits are used after the allowance and carry over until they are used.
           </p>
         </div>
       </dl>

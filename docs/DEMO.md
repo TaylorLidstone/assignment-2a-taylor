@@ -1,12 +1,14 @@
-# Showing the Digital Skills Wallet: the sample school
+# Showing the Digital Skills Wallet: Kanavoogle and the sample schools
 
-A 15–20 minute demo of one school from three sides. The student does
-something, the teacher reacts to it (with help from the AI), and the
-administrator sees the whole picture, including the blockchain record.
+A 20–25 minute demo. Kanavoogle adds a school and hands it over; then one
+school is shown from three sides: the student does something, the teacher
+reacts to it (with help from the AI), and the school admin sees the whole
+picture, including the blockchain record. It ends with what Kanavoogle sees
+across schools: separation, AI costs and the allowance.
 
-It uses a ready-made **sample school**, Riverside High School (Sample), with
-simple logins. Run it on a **test installation** (your laptop is fine), never
-on a real school's server.
+It uses ready-made **sample schools**, Riverside High School (Sample) and
+Bayview College (Sample), with simple logins. Run it on a **test
+installation** (your laptop is fine), never on a real school's server.
 
 ---
 
@@ -24,27 +26,34 @@ docker compose -f mongodb/docker-compose.yml down -v && pnpm db:up
 pnpm fabric:clean && pnpm fabric:up
 ```
 
-### b. Build the sample school
+### b. Build the sample schools
 
 ```bash
 pnpm sample:school
 ```
 
-In about a minute it builds the school through the app's real sign-up,
-assessment, marking and AI flows. Everyone's password is **`password123`**:
+In about a minute it builds everything through the app's real flows: Kanavoogle
+setup, plans, inviting each school, the school admin's setup, sign-up,
+assessment, marking and AI. Everyone's password is **`password123`**:
 
 | Who | Email | Notes |
 | --- | --- | --- |
-| **Administrator** Alex Morgan | `admin@sample.school` | |
-| **Teacher** Sam Rivera | `teacher@sample.school` | Teaches *10 Thinking A* |
-| **Student** Mia Chen | `student@sample.school` | Has one assessment waiting to sit **live** |
+| **Kanavoogle admin** Jordan Blake | `admin@kanavoogle.com` | Runs the app for every school |
+| **Riverside school admin** Alex Morgan | `schooladmin@sample.school` | Standard plan, AI marking on |
+| **Riverside teacher** Sam Rivera | `teacher@sample.school` | Teaches *10 Thinking A* |
+| **Riverside student** Mia Chen | `student@sample.school` | Has one assessment waiting to sit **live** |
 | 11 classmates | `<first name>@sample.school`, e.g. `noah@sample.school` | Noah **hasn't given consent**; Leo joined late (no results) |
+| **Bayview school admin** Priya Shah | `schooladmin@bayview.sample.school` | Starter plan (no AI marking) |
+| **Bayview teacher** Tom Hughes | `teacher@bayview.sample.school` | Also has a class called *10 Thinking A*, on purpose |
+| **Bayview student** Ella Jones | `student@bayview.sample.school` | |
 
-It also creates:
+It also creates (at Riverside unless noted):
 - **Three past assessments**, marked and released over the last five weeks, so the trend charts have history.
 - **A current assessment**, *Term Check-in: All Seven Skills*. Most of the class has submitted it, so the teacher's marking queue isn't empty.
 - **Skill coins on the blockchain**, plus Mia's consent to her teacher and a verification link for an employer (printed at the end).
-- **Four AI-drafted questions** waiting in the teacher's review queue.
+- **Four AI-drafted questions** waiting in the teacher's review queue, and the Kanavoogle starter questions imported and approved.
+- **Bayview**: a smaller school with its own class, results and coins.
+- **AI usage this month** for both schools, marked as sample, so Kanavoogle's usage and revenue screen has numbers.
 
 The sample accounts skip two-factor sign-in, and they only work while
 **sample mode** is on. It's on by default in development and off in
@@ -57,8 +66,9 @@ server.
 pnpm dev:full          # then open http://localhost:8443
 ```
 
-The sign-in page now has a **Try the sample school** card with one button per
-role. Each person's screens show a *Sample school · not for real data* tag.
+The sign-in page now has a **Try the sample schools** card with one button per
+account, grouped as Kanavoogle, Riverside and Bayview. Each person's screens
+show a *Sample school · not for real data* tag.
 
 ### d. Open three separate browser sessions, side by side
 
@@ -66,9 +76,10 @@ Cookies are shared within one browser profile, so each role needs its own:
 
 | Window | Browser | Click |
 | --- | --- | --- |
-| **Student** | Chrome (normal window) | *Student · Mia Chen* |
-| **Teacher** | Chrome **Incognito** (or a second Chrome profile) | *Teacher · Sam Rivera* |
-| **Admin** | Edge or Firefox | *Admin · Alex Morgan* |
+| **Student** | Chrome (normal window) | Riverside → *Student · Mia Chen* |
+| **Teacher** | Chrome **Incognito** (or a second Chrome profile) | Riverside → *Teacher · Sam Rivera* |
+| **School admin** | Edge | Riverside → *School admin · Alex Morgan* |
+| **Kanavoogle** | Firefox | Kanavoogle → *Kanavoogle admin · Jordan Blake* |
 
 Sessions last 12 hours, so sign in before the audience arrives.
 
@@ -84,6 +95,20 @@ the labels change to *AI-drafted*.
 ---
 
 ## 2. The run (talk track)
+
+### Act 0: Kanavoogle adds a school, about 3 minutes
+
+- **Kanavoogle → Schools** (Kanavoogle window). "Kanavoogle runs one app for
+   many schools. Each row is a school: its plan, seats, how much of this
+   month's AI allowance it has used, and what it's worth to us."
+- **Add school.** Enter a made-up school (e.g. *Hillcrest State School*,
+   prefix `HSS`), the Standard plan and a school admin's name and an email you
+   make up. "The app makes a one-time setup link for the school admin. It
+   works once, for a week."
+- **Copy the link and open it in a private window.** The school admin sees
+   their school's name, chooses a password and sets up two-factor sign-in
+   (have an authenticator app ready on your phone). "From here the school runs itself: the admin sets up classes and
+   people, and Kanavoogle doesn't need to be involved."
 
 ### Act 1: The student (Mia), about 5 minutes
 
@@ -136,21 +161,23 @@ the labels change to *AI-drafted*.
 12. Refresh Mia's window: her new result and feedback are on **Results**, and
     her coin total went up.
 
-### Act 3: The administrator (Alex), about 5 minutes
+### Act 3: The school admin (Alex), about 5 minutes
 
 13. **Overview.** Everything that needs attention: marking, unsynced coins,
     and whether the audit log's tamper check passes.
 14. **Users** and **Classes.** "Create accounts or import a class list. Teachers
     and students can also sign themselves up with a staff or class code."
-15. **School Settings → AI assistant.** "The admin decides whether teachers
-    may use AI for marking. When it's on, written answers go to the AI provider
+15. **School Settings.** "The **Plan & usage** card shows what the school pays
+    for: student seats and this month's AI credits, and when they reset."
+    Then **AI assistant**: "The school admin decides whether teachers may use
+    AI for marking. When it's on, written answers go to the AI provider
     without names or IDs." Show the switch and the status.
 16. **Skill Coins.** Mia's new coins are at the top, each with its **block
     number**. (Optionally revoke a few with a reason: the original stays on the
     blockchain and a revocation is added.)
 17. **Blockchain Ledger.** "Two organisations keep a full copy each. Every
     coin needs both to sign. Each result's fingerprint is checked against the
-    blockchain: ✓ Genuine."
+    blockchain: ✓ Genuine. Alex sees only Riverside's students here."
 18. **Audit Log.** "Every view and change is recorded and hash-chained. Here's
     the teacher's refused attempt to see Noah, and every AI request."
 
@@ -159,6 +186,27 @@ the labels change to *AI-drafted*.
 19. Open **Mia's verification link** (printed by `pnpm sample:school`) in a
     private window: no login needed. "Only the skills Mia chose, checked live
     against the blockchain."
+
+### Act 5: Kanavoogle across schools, about 4 minutes
+
+20. **Schools are kept apart.** In a private window, sign in as Bayview's
+    teacher (*Tom Hughes*). "Bayview also has a class called *10 Thinking A*,
+    but Tom only ever sees Bayview's students. Every database query has to
+    name the school, or the server refuses it."
+21. **Kanavoogle → AI usage & revenue** (Kanavoogle window). "Claude is our
+    biggest running cost, so every AI request is metered and priced. Per
+    school: cost this month in US and Australian dollars, revenue from seats,
+    and the margin. Writing questions uses Opus; marking help uses Sonnet,
+    which costs about half as much."
+22. **Kanavoogle → Schools → Riverside → Open as admin.** Give a reason (e.g.
+    *"Helping with a question about seats"*). "When Kanavoogle helps a
+    school, a banner shows the whole time, and every action goes in the
+    school's own audit log, so the school sees exactly what we did." Show the
+    banner, then **Exit**.
+23. (Optional) **The allowance.** On Riverside's page, note the credits left.
+    "When a school's monthly allowance runs out, AI pauses for that school
+    until next month or until we add a top-up. The AI buttons say why they're
+    off; nothing else stops working." **Add top-up** to show how it comes back.
 
 ### Optional: sign someone up live
 
@@ -178,7 +226,7 @@ student, and show them appear in the teacher's **Class Results**.
   approves are ever used.
 - **What does the AI see?** For questions: the request and the school's
   approved questions. For marking: the question, marking guide and answer
-  text, with no name, email or wallet ID, and only if the admin turned AI
+  text, with no name, email or wallet ID, and only if the school admin turned AI
   marking on.
 - **Can the school change results after the fact?** It can edit its own
   database, but the blockchain holds each result's fingerprint, so the Ledger
@@ -187,9 +235,17 @@ student, and show them appear in the teacher's **Class Results**.
 - **Why not Ethereum?** Fabric is permissioned: only known organisations take
   part, there are no fees, and nothing is public. Student data stays
   off-chain; the ledger holds wallet IDs, coins and fingerprints.
-- **Is this hosted somewhere?** No. It runs on the school's own server (see
-  `deploy/README.md`). The only outside service is the AI provider, and only
-  when a key is added.
+- **Is this hosted somewhere?** Kanavoogle runs it on its own servers for
+  many schools (see `deploy/README.md`). The only outside service is the AI
+  provider, and only when a key is added.
+- **Can one school see another's data?** No. Every record carries its school,
+  and the server refuses any database query that doesn't name one. Records
+  from another school answer *not found*, and the automated tests try exactly
+  that for every kind of record.
+- **How does Kanavoogle make money, and what if AI costs run away?** Schools
+  pay per student per year. Each plan includes a monthly AI allowance; AI
+  pauses when it's used up, so one school's heavy use can't cost more than
+  its plan covers unless Kanavoogle sells it a top-up.
 - **Is the history real?** The three past assessments were sat, marked and
   released by the app, then dated over the last five weeks so the trend charts
   have something to show. Everything else happened live.
@@ -197,6 +253,8 @@ student, and show them appear in the teacher's **Class Results**.
 ---
 
 ## 4. Reset after the demo
+
+(The school you added in Act 0 is deleted by the reset too.)
 
 ```bash
 docker compose -f mongodb/docker-compose.yml down -v && pnpm db:up

@@ -30,6 +30,26 @@ flowchart LR
 (`AND('SchoolMSP.peer','KanavoogleMSP.peer')`), so neither can write to
 the ledger alone.
 
+### Many schools on one network
+
+Kanavoogle now hosts many schools on one installation, and they share this
+one network. `SchoolMSP` is the **issuing service for every school** the
+installation hosts: the API signs each school's coins with it, and each
+school's wallets are kept apart by its unique wallet ID prefix (for example
+`RVS-2026-MC-4821` and `BVC-2026-LN-1093`). Wallet IDs are unique across the
+whole network, so a coin can only ever belong to one school's student. A
+school admin's **Blockchain Ledger** page shows only their own students'
+wallets and transactions; the Kanavoogle admin sees the whole chain.
+`pnpm ledger:verify --school <prefix>` checks one school.
+
+**What this means for trust.** Both organisations' keys are on servers
+Kanavoogle runs, so the "two organisations must agree" rule protects against
+mistakes and against someone changing the database, but not against
+Kanavoogle itself. The chaincode and network don't need to change to fix
+that: a school (or its school sector) can run its own organisation and peer,
+holding its own signing key, and the endorsement policy then names that
+organisation for its wallets. That is a later step, not part of this version.
+
 ---
 
 ## Quick start
